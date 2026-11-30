@@ -6,10 +6,12 @@ import type { ApplyIssue, DriveStep } from "@/lib/apply/issue";
 import { resolveLateSession } from "@/lib/apply/exit.mjs";
 import { readFillResult, screenForFill } from "@/lib/apply/fill-stream.mjs";
 import { sessionFollowUp } from "@/lib/apply/session-result.mjs";
+import type { DuplicateReview } from "@/lib/apply/duplicate-preflight";
 
 export type FillStep = { fieldId: string; label: string; ok: boolean; thumb?: string };
 type Meta = { needsConfirmation?: boolean };
-type Status = "idle" | "opening" | "driving" | "prefilling" | "ready" | "filling" | "done" | "error";
+type Status = "idle" | "opening" | "reviewing-duplicates" | "driving" | "prefilling" | "ready" | "filling" | "done" | "error";
+type OpenOptions = { prefill?: boolean; company?: string; n?: string; from?: string };
 
 type ApplyCtx = {
   status: Status;
@@ -31,7 +33,8 @@ type ApplyCtx = {
   error: string;
   /** Set when the posting is Workday, iCIMS, or UKG. Drive and prefill do not run. */
   blockedAts: { message: string; postingUrl: string; checklistHref: string } | null;
-  open: (url: string, opts?: { prefill?: boolean; company?: string; n?: string; from?: string }) => Promise<void>;
+  duplicateReview: (DuplicateReview & { continueToForm: () => void }) | null;
+  open: (url: string, opts?: OpenOptions) => Promise<void>;
   prefill: () => Promise<void>;
   setAnswer: (idOrLabel: string, value: string) => void;
   fill: () => Promise<void>;
@@ -78,6 +81,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
   const [driveSteps, setDriveSteps] = useState<DriveStep[]>([]);
   const [error, setError] = useState("");
   const [blockedAts, setBlockedAts] = useState<ApplyCtx["blockedAts"]>(null);
+  const [duplicateReview, setDuplicateReview] = useState<ApplyCtx["duplicateReview"]>(null);
   const sessionId = useRef<string | null>(null);
   const companyRef = useRef<string>("");
   // Mirrors `n` for the async fetch below, same reason as companyRef: the
@@ -165,7 +169,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const open = useCallback(async (u: string, opts?: { prefill?: boolean; company?: string; n?: string; from?: string }) => {
+  const open = useCallback(async (u: string, opts?: OpenOptions, duplicateToken?: string): Promise<void> => {
     const gen = ++generation.current;
     dropFill();
     // Opening a second form abandons the first one's browser exactly the way
@@ -182,6 +186,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     setIssues([]);
     setDriveSteps([]);
     setBlockedAts(null);
+    setDuplicateReview(null);
     setUrl(u);
     setCompany(opts?.company ?? "");
     companyRef.current = opts?.company ?? "";
@@ -193,7 +198,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
       const r = await fetch("/api/apply/session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: u, cliId: cliId(), ...(opts?.n ? { n: opts.n } : {}) }),
+        body: JSON.stringify({ url: u, cliId: cliId(), n: opts?.n || undefined, duplicateToken }),
       });
       const d = await r.json();
       // The user can leave while this is in flight, and the request can't be
@@ -202,6 +207,12 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
       const late = resolveLateSession({ stale: generation.current !== gen, sessionId: d.id });
       if (late !== "apply") {
         if (late === "close") closeSession(d.id);
+        return;
+      }
+      if (d.duplicateReview) {
+        const review: DuplicateReview = d.duplicateReview;
+        setDuplicateReview({ ...review, continueToForm: () => void open(u, opts, review.token) });
+        setStatus("reviewing-duplicates");
         return;
       }
       const followUp = sessionFollowUp(d);
@@ -433,12 +444,13 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     setIssues([]);
     setDriveSteps([]);
     setBlockedAts(null);
+    setDuplicateReview(null);
     setError("");
   }, []);
 
   const value = useMemo(
-    () => ({ status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, open, prefill, setAnswer, fill, agentFill, reset }),
-    [status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, open, prefill, setAnswer, fill, agentFill, reset],
+    () => ({ status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, duplicateReview, open, prefill, setAnswer, fill, agentFill, reset }),
+    [status, url, title, company, n, from, fields, answers, meta, steps, shots, prefillLog, issues, driveSteps, error, blockedAts, duplicateReview, open, prefill, setAnswer, fill, agentFill, reset],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

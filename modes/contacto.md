@@ -20,6 +20,19 @@ short message; otherwise run the LinkedIn power move below.
 
 ## LinkedIn power move (default)
 
+When the opening has a tracker row and the contact has a verified LinkedIn
+profile URL, run `node outreach-history.mjs check --tracker ID --recipient PROFILE_URL --channel linkedin --purpose intro`
+before drafting. Pass values as an argument array. Reuse draft text when
+available or revise it under the same entry. If
+history shows a send, uncertain delivery, or reply, surface that record and
+avoid a repeated introduction. After preparing a new draft, run the same
+command with `draft` in place of `check`. Record `sent`,
+`delivery-uncertain`, or `abandoned` only after the candidate confirms what happened, using
+`node outreach-history.mjs record --id ENTRY_ID --status STATUS --confirm`.
+When the candidate asks to save the message itself, pass a JSON object with
+an empty `subject` and the `body` to `node outreach-history.mjs save-draft --id ENTRY_ID` on stdin so it
+can be reopened from Today.
+
 0. **Check for a warm lead before searching cold (#4691).** Before any
    WebSearch, run `node contact-lookup.mjs --company "{company}" --summary`
    against `data/contacts.tsv`. This is the saved-contacts phonebook —

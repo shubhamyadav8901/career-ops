@@ -534,24 +534,37 @@ function indeedJobId(url) {
   return jk && /^[\w-]+$/.test(jk) ? jk : null;
 }
 
-export function canonicalJobKey(raw) {
+function parseJobUrl(raw) {
   if (typeof raw !== 'string') return '';
-  const s = raw.trim();
-  if (!s) return '';
-
-  const linked = linkedInCanonicalKey(s);
-  if (linked) return linked;
-
   let u;
-  try { u = new URL(s); } catch { return ''; }
+  try { u = new URL(raw.trim()); } catch { return ''; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
   u.hostname = foldHostname(u.hostname);
+  return u;
+}
 
+function providerKey(u) {
+  if (!u) return '';
+  const linked = linkedInCanonicalKey(u.href);
+  if (linked) return linked;
   const indeed = indeedJobId(u);
   if (indeed) return `indeed.com:${indeed}`;
 
   const greenhouse = greenhouseJobId(u);
   if (greenhouse) return `greenhouse:${greenhouse}`;
+  return '';
+}
+
+/** A provider-scoped posting ID, or an empty string for an ordinary URL. */
+export function providerPostingKey(raw) {
+  return providerKey(parseJobUrl(raw));
+}
+
+export function canonicalJobKey(raw) {
+  const u = parseJobUrl(raw);
+  if (!u) return '';
+  const id = providerKey(u);
+  if (id) return id;
 
   for (const key of [...u.searchParams.keys()]) {
     const lower = key.toLowerCase();

@@ -9,6 +9,7 @@ import { pipelineQuery } from "@/lib/pipeline-navigation.mjs";
 import { applyPostingUrl } from "@/lib/posting-url.mjs";
 import { answerCopyItems, indexedPdf, pasteCopyFields, PORTAL_TIPS, reportNumberFor, tailoredResumeText } from "@/lib/apply-checklist.mjs";
 import { unsupportedAtsMessage, unsupportedInAppAts } from "@/lib/apply/unsupported-ats.mjs";
+import { readApplyDuplicates } from "@/lib/apply/duplicate-preflight";
 import { readCvDiskState } from "@/lib/read-cv-disk";
 import { ApplyChecklist } from "@/components/apply-checklist";
 
@@ -78,8 +79,11 @@ export default async function ApplyPage({
   const suffix = query ? `?${query}` : "";
   const company = app?.company || parseReport(report?.content ?? "").title || `Report #${id}`;
   const trackerMarked = (app?.pdf ?? "").includes("✅");
-  const disk = await readCvDiskState(id, company, trackerMarked, reportNum);
-  const blockedAts = await unsupportedInAppAts(postingUrl);
+  const [disk, blockedAts, duplicates] = await Promise.all([
+    readCvDiskState(id, company, trackerMarked, reportNum),
+    unsupportedInAppAts(postingUrl),
+    readApplyDuplicates(postingUrl, app),
+  ]);
   const blockedTip = blockedAts ? PORTAL_TIPS.find((tip) => tip.portal === blockedAts.label)?.tip ?? "" : "";
   const blocked = blockedAts
     ? { label: blockedAts.label, message: unsupportedAtsMessage(blockedAts.label), tip: blockedTip }
@@ -92,6 +96,7 @@ export default async function ApplyPage({
       reportHref={`/pipeline/${encodeURIComponent(id)}${suffix}`}
       postingUrl={postingUrl}
       blocked={blocked}
+      duplicates={duplicates}
       resume={resume}
       cover={cover}
       answers={answers}

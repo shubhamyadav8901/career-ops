@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { register } from "node:module";
 import { tmpdir } from "node:os";
 import { after, before, describe, test } from "node:test";
@@ -169,6 +169,53 @@ test("POST /api/apply/session omits the checklist link when no application numbe
   } finally {
     restore?.();
   }
+});
+
+test("POST /api/apply/session returns duplicate evidence before launching Chrome", async (t) => {
+  const fixture = await mkdtemp(join(tmpdir(), "career-ops-duplicate-apply-"));
+  const previous = { ...process.env };
+  t.after(async () => {
+    for (const key of ["CAREER_OPS_ROOT", "CAREER_OPS_TRACKER", "CAREER_OPS_CODE_ROOT"]) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+    await rm(fixture, { recursive: true, force: true });
+  });
+  process.env.CAREER_OPS_ROOT = fixture;
+  process.env.CAREER_OPS_CODE_ROOT = root;
+  delete process.env.CAREER_OPS_TRACKER;
+  const url = "https://boards.greenhouse.io/fixture/jobs/123";
+  await mkdir(join(fixture, "data"));
+  const file = join(fixture, "data/applications.md");
+  const tracker = [
+    "| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |",
+    "|---|------|---------|------|-------|--------|-----|--------|-------|-----|",
+    `| 21 | 2026-10-01 | Fixture Co | Engineer | 4/5 | Applied | — | — | — | ${url} |`,
+    `| 22 | 2026-10-02 | Fixture Co | Engineer | 4/5 | Evaluated | — | — | — | ${url} |`,
+  ].join("\n");
+  await writeFile(file, tracker);
+  globalThis.__applyLaunchAttempts = 0;
+  const { POST } = await import("../../src/app/api/apply/session/route.ts");
+  const request = (duplicateToken) => POST(new Request("http://fixture.invalid/api/apply/session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url, n: "22", duplicateToken }),
+  }));
+  const response = await request();
+  assert.equal(response.status, 200);
+  const { duplicateReview } = await response.json();
+  assert.equal(typeof duplicateReview?.token, "string");
+  assert.deepEqual(duplicateReview.candidates.map(({ num, certainty, previousApplication }) => (
+    { num, certainty, previousApplication }
+  )), [{ num: 21, certainty: "confirmed", previousApplication: true }]);
+  assert.equal(globalThis.__applyLaunchAttempts, 0);
+
+  await writeFile(file, tracker.replace("| Applied |", "| Interview |"));
+  const recheck = await request(duplicateReview.token);
+  const { duplicateReview: changed } = await recheck.json();
+  assert.notEqual(changed.token, duplicateReview.token);
+  assert.equal(changed.candidates[0].status, "Interview");
+  assert.equal(globalThis.__applyLaunchAttempts, 0);
 });
 
 describe("classifyEmpty uses the same refusal when no form is present", () => {

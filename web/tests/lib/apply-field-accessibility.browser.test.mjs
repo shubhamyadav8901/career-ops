@@ -6,6 +6,38 @@ import { test } from "node:test";
 import { liveServerSkip } from "../helpers/live-server.mjs";
 
 const url = process.env.APPLY_FIELDS_TEST_URL;
+const applyPage = (page) => page.getByRole("heading", { name: "Apply", exact: true }).locator("../..");
+
+test("the Apply view shows duplicate evidence before requesting a form session", { skip: liveServerSkip("APPLY_FIELDS_TEST_URL"), timeout: 120_000 }, async (t) => {
+  const origin = new URL(url);
+  assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname));
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const requests = [];
+  await page.route("**/api/apply/session", async (route) => {
+    const input = route.request().postDataJSON();
+    requests.push(input);
+    await route.fulfill({ json: input.duplicateToken === "fixture-token"
+      ? { id: "fixture-session", title: "Fictional application", fields: [] }
+      : { duplicateReview: { token: "fixture-token", candidates: [{
+        num: 21, company: "Fixture Co", role: "Engineer", status: "Applied",
+        detail: "same provider posting ID", certainty: "confirmed", previousApplication: true,
+      }] } } });
+  });
+  await page.goto(`${origin.origin}/apply`);
+  await applyPage(page).getByPlaceholder("Paste an application form URL (Ashby, Lever, Greenhouse…)").fill("https://example.com/fictional-application");
+  await applyPage(page).getByRole("button", { name: "Read form", exact: true }).click();
+  await page.getByRole("heading", { name: "Check previous applications" }).waitFor();
+  assert.equal(await page.getByRole("link", { name: "#21 Fixture Co — Engineer" }).getAttribute("href"), "/pipeline/21");
+  await page.getByText("Confirmed match · Applied · same provider posting ID", { exact: true }).waitFor();
+  assert.equal(requests.length, 1);
+  await page.getByRole("button", { name: "Continue to form" }).click();
+  await page.getByRole("heading", { name: "Fictional application" }).waitFor();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].duplicateToken, "fixture-token");
+});
 
 test("application review labels, requirements and confirmation descriptions", { skip: liveServerSkip("APPLY_FIELDS_TEST_URL"), timeout: 120_000 }, async (t) => {
   const origin = new URL(url);
@@ -37,8 +69,8 @@ test("application review labels, requirements and confirmation descriptions", { 
   });
   await page.addInitScript(() => localStorage.setItem("career-ops:config", JSON.stringify({ cliId: "fixture-cli" })));
   await page.goto(`${origin.origin}/apply`);
-  await page.getByPlaceholder("Paste an application form URL (Ashby, Lever, Greenhouse…)").fill("https://example.com/fictional-application");
-  await page.getByRole("button", { name: "Read form", exact: true }).click();
+  await applyPage(page).getByPlaceholder("Paste an application form URL (Ashby, Lever, Greenhouse…)").fill("https://example.com/fictional-application");
+  await applyPage(page).getByRole("button", { name: "Read form", exact: true }).click();
   await page.getByRole("button", { name: "Pre-fill from my CV", exact: true }).waitFor();
 
   async function inspectFields() {

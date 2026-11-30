@@ -11,10 +11,10 @@
  *        [--req JR-1234] [--url https://...] [--json]
  *
  * Candidates are ranked strongest first, reusing the repo's own matchers:
- *   1. url / req   exact normalizeUrl() match, or the same requisition ID
+ *   1. url / req   exact URL or authoritative provider posting ID, or the same requisition ID
  *                  (REQ_NUMBER_RE via extractReqNumber) at the same or a parent
  *                  company. A bare req ID with an unrelated company never counts.
- *                  IDs are compared after normReq(), so JR9727 == JR-9727 == 9727.
+ *                  Requisition labels are normalized, so JR9727 == JR-9727 == 9727.
  *   2. same-title  same normalized company and the same titleIdentityKey().
  *   Same-company tiers ignore one trailing parenthesised location/remote suffix
  *   on either title ("HR Generalist (Brampton, ON)" == "HR Generalist").
@@ -22,7 +22,10 @@
  *                  same parent organisation (one name is a leading-token prefix
  *                  of the other, or differs only by a parenthesised unit) or the
  *                  same company, with a roleFuzzyMatch() title.
- * A Rejected row is surfaced with a warning flag, never as a block.
+ * Provider ID and same-employer requisition matches are confirmed. An exact
+ * URL is confirmed when it identifies one tracker row and there is no
+ * conflicting requisition, employer, or title.
+ * Shared-parent requisition and title matches are possible. The CLI is advisory.
  *
  * The tracker comes from resolveTrackerPath(getCareerOpsRoot()), so
  * CAREER_OPS_TRACKER / CAREER_OPS_ROOT / CAREER_OPS_DATA_DIR / .career-ops-data
@@ -37,7 +40,7 @@ import {
   resolveTrackerPath, normalizeCompany, companiesMatchIgnoringCorporateForm,
   loadCanonicalStates, resolveCanonicalStateId,
 } from './tracker-utils.mjs';
-import { normalizeUrl } from './url-key.mjs';
+import { normalizeUrl, providerPostingKey } from './url-key.mjs';
 import { titleIdentityKey } from './detect-reposts.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -45,6 +48,7 @@ import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
 const CANONICAL_STATES = loadCanonicalStates(join(dirname(fileURLToPath(import.meta.url)), 'templates', 'states.yml'));
+const SUBMITTED_STATES = new Set(['applied', 'responded', 'assessment', 'interview', 'offer', 'rejected', 'hired']);
 
 /**
  * Requisition ID reduced to its identity, applied to BOTH the --req value and the
@@ -55,7 +59,7 @@ const CANONICAL_STATES = loadCanonicalStates(join(dirname(fileURLToPath(import.m
  * extractReqNumber() is deliberately left as is (merge-tracker, scan and
  * followup-cadence depend on it), so the normalization lives here.
  */
-function normReq(v) {
+export function normalizeRequisitionId(v) {
   let s = String(v ?? '').trim().toUpperCase();
   const m = s.match(/^(?:REQ|JR|R|JOB|POSTING|ID)[-\s:#_]*(\S*\d\S*)$/);
   if (m) s = m[1];
@@ -173,18 +177,27 @@ export function companyRelation(a, b) {
  */
 export function findDuplicateCandidates(rows, { company = '', title = '', req = '', url = '' } = {}) {
   const wantUrl = normalizeUrl(url);
-  const wantReq = normReq(req);
+  const wantProviderId = providerPostingKey(url);
+  const wantReq = normalizeRequisitionId(req);
   const cleanTitle = stripLocationSuffix(title);
   const wantTitleKey = cleanTitle ? titleIdentityKey(cleanTitle) : '';
+  const sharedUrl = wantUrl && !wantProviderId && rows.filter(row => normalizeUrl(row.url) === wantUrl).length > 1;
   const out = [];
   for (const row of rows) {
     const rel = companyRelation(company, row.company);
     let reason = null;
-    if (wantUrl && normalizeUrl(row.url) === wantUrl) {
+    const rowReq = normalizeRequisitionId(extractReqNumber(row.notes));
+    const sameReq = Boolean(wantReq && rowReq === wantReq);
+    const sameTitle = Boolean(wantTitleKey && titleIdentityKey(stripLocationSuffix(row.role)) === wantTitleKey);
+    const sameUrl = wantUrl && normalizeUrl(row.url) === wantUrl;
+    const sameProvider = wantProviderId && providerPostingKey(row.url) === wantProviderId;
+    const urlConflict = (wantReq && rowReq && !sameReq) || (company && row.company && rel !== 'same')
+      || (wantTitleKey && row.role && !sameTitle);
+    if (sameUrl || sameProvider) {
       reason = 'url';
-    } else if (wantReq && rel && normReq(extractReqNumber(row.notes)) === wantReq) {
+    } else if (sameReq && rel) {
       reason = 'req';
-    } else if (rel === 'same' && wantTitleKey && titleIdentityKey(stripLocationSuffix(row.role)) === wantTitleKey) {
+    } else if (rel === 'same' && sameTitle) {
       reason = 'same-title';
     } else if (rel === 'parent' && title && roleFuzzyMatch(title, row.role)) {
       reason = 'parent-org';
@@ -193,13 +206,16 @@ export function findDuplicateCandidates(rows, { company = '', title = '', req = 
     }
     if (!reason) continue;
     const detail = {
-      url: 'same posting URL', req: `same requisition ${wantReq}`,
+      url: sameUrl ? 'same posting URL' : 'same provider posting ID', req: `same requisition ${wantReq}`,
       'same-title': 'same company, same title', 'parent-org': 'same parent organisation, similar title',
       'similar-title': 'same company, similar title',
     }[reason];
+    const state = resolveCanonicalStateId(row.status, CANONICAL_STATES);
     out.push({
       num: row.num, company: row.company, role: row.role, status: row.status, date: row.date,
-      reason, detail, tier: TIER_RANK[reason], warning: resolveCanonicalStateId(row.status, CANONICAL_STATES) === 'rejected',
+      reason, detail, tier: TIER_RANK[reason], warning: state === 'rejected',
+      certainty: sameProvider || (sameReq && rel === 'same') || (sameUrl && !sharedUrl && !urlConflict) ? 'confirmed' : 'possible',
+      previousApplication: SUBMITTED_STATES.has(state),
     });
   }
   return out.sort((x, y) => x.tier - y.tier || String(y.date).localeCompare(String(x.date)) || y.num - x.num);
@@ -213,7 +229,7 @@ export function loadTrackerRows(trackerPath) {
 }
 
 function formatLine(c) {
-  return `${c.warning ? 'WARN ' : ''}#${c.num} | ${c.company} | ${c.role} | ${c.status} | ${c.date} | ${c.detail}`;
+  return `${c.warning ? 'WARN ' : ''}#${c.num} | ${c.company} | ${c.role} | ${c.status} | ${c.date} | ${c.certainty}: ${c.detail}`;
 }
 
 if (isMainModule(import.meta.url)) {

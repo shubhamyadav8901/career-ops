@@ -4,6 +4,14 @@ Classify employer replies and generate an action digest to reconcile the applica
 
 Local-first, human-in-the-loop: **nothing here auto-updates without user confirmation.** Recommended status updates are displayed as recommendations and require explicit user approval before modifying the tracker.
 
+`node reply-watch.mjs --summary-json` counts pending status updates and
+conflicts. `--review-json` provides the tracker references and suggested
+statuses shown on Today without writing files. When the candidate confirms a
+reply belongs to an existing outreach entry, use
+`node outreach-history.mjs record --id ENTRY_ID --status replied --confirm`.
+Confirm the recipient and opening before recording the reply. A matching
+company alone does not identify the outreach.
+
 ## Purpose
 
 - Classify reply candidates into candidate-facing categories (`Interview`, `Responded`, `Need Action`, `Rejected`, `Offer`, `Auto-confirmation`, `Noise`, `Unknown`).

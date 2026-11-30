@@ -10,6 +10,8 @@ import { MarkPdfReadyButton } from "@/components/mark-pdf-ready-button";
 import { CvPdfFileActions } from "@/components/cv-pdf-file-actions";
 import { saveStatus } from "@/lib/pipeline-status.mjs";
 import { appliedWriteAllowed } from "@/lib/applied-confirm.mjs";
+import { ApplyDuplicateNotice } from "@/components/apply/duplicate-notice";
+import type { ApplyDuplicate } from "@/lib/apply/duplicate-preflight";
 
 type CopyItem = { label: string; text: string };
 type PdfFile = { relativePath: string; downloadHref: string } | null;
@@ -33,6 +35,7 @@ export function ApplyChecklist({
   educationEmpty,
   tips,
   blocked = null,
+  duplicates,
   trackerNum,
   reportNum,
   status,
@@ -54,6 +57,7 @@ export function ApplyChecklist({
   educationEmpty: string;
   tips: Tip[];
   blocked?: { label: string; message: string; tip: string } | null;
+  duplicates: ApplyDuplicate[] | null;
   trackerNum: string | null;
   reportNum: number | null;
   status: string;
@@ -74,6 +78,8 @@ export function ApplyChecklist({
           Back to the report
         </Link>
       </header>
+
+      <ApplyDuplicateNotice candidates={duplicates} />
 
       {blocked ? (
         <Section title={blocked.label}>

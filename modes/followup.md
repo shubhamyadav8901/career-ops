@@ -1,5 +1,23 @@
 # Mode: followup -- Follow-up Cadence Tracker
 
+After Step 0 confirms follow-ups are enabled, when a tracked opening and
+confirmed email address or LinkedIn profile are
+available, check the outreach history before drafting with
+`node outreach-history.mjs check --tracker ID --recipient RECIPIENT --channel CHANNEL --purpose follow-up-N`.
+Use the cadence's follow-up number and pass values as an argument array. Reuse
+draft text when available or revise it under the same entry. Surface prior delivery or reply evidence before repeating
+that follow-up. Run the same command with `draft` to log a new draft. When
+the candidate confirms delivery, record `sent` in the outreach history and
+log the follow-up in the cadence tracker as usual. If the candidate is unsure
+whether it went through, record `delivery-uncertain` and leave the cadence
+waiting for confirmation. When the candidate abandons a draft or confirms
+that an uncertain attempt was never sent, record `abandoned`.
+
+If the outreach history already shows a confirmed send and the cadence still
+shows the follow-up as due, check the existing cadence rows for the same send
+before recording it there. Use the date of the confirmed send and resolve
+missing cadence history without asking the candidate to send again.
+
 > **Read `voice-dna.md` (if present) and apply it to every generated email/LinkedIn draft.** This mode is standalone — it does NOT load `_shared.md`, so read `voice-dna.md` directly. Follow-up drafts are conversational, so apply the full guardrail: banned words/phrases/patterns, no em-dashes, no negative parallelisms (§3-4) AND conversational voice — contractions, varied rhythm, direct "I"/"you" (§1-2). Never drop or soften a real metric from `cv.md` for style.
 
 ## Purpose

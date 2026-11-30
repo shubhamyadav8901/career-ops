@@ -275,20 +275,23 @@ function applyReviewedUpdate(update) {
   return !isLockFailure(error);
 }
 
-const KNOWN_FLAGS = ['--help', '-h'];
-const USAGE = 'Usage: node reply-watch.mjs [path/to/candidates.json]';
+const KNOWN_FLAGS = ['--help', '-h', '--summary-json', '--review-json'];
+const USAGE = 'Usage: node reply-watch.mjs [path/to/candidates.json] [--summary-json | --review-json]';
 
 async function main() {
   const args = process.argv.slice(2);
 
   const positional = args.filter(a => !a.startsWith('-'));
   validateFlags(args, KNOWN_FLAGS, USAGE);
+  const details = args.includes('--review-json');
+  const asJson = details || args.includes('--summary-json');
+  const logReview = asJson ? () => {} : console.log;
 
   const candidatesPath = positional[0] || DEFAULT_CANDIDATES_PATH;
   // An integration-only review must not manufacture candidate emails. Preserve
   // the legacy demo behavior only when no proposal directory is present.
   const hasProposalDirectory = Boolean(fs.lstatSync(path.join(DATA_ROOT, 'data', 'reply-proposals'), { throwIfNoEntry: false }));
-  if (!hasProposalDirectory) ensureCandidatesFile(candidatesPath);
+  if (!asJson && !hasProposalDirectory) ensureCandidatesFile(candidatesPath);
 
   if (positional[0] && !fs.existsSync(candidatesPath)) {
     console.error(`Error: candidates file not found at ${candidatesPath}`);
@@ -308,7 +311,7 @@ async function main() {
 
   const matched = matchCandidates(candidates, apps, followups);
 
-  console.log(`\nToday: ${candidates.length} application updates need review\n`);
+  logReview(`\nToday: ${candidates.length} application updates need review\n`);
 
   const recommendations = [];
 
@@ -331,21 +334,21 @@ async function main() {
       headerStr = cand.subject || match.company_hint || cand.from || 'Unknown';
     }
 
-    console.log(`${index + 1}. ${headerStr}`);
-    console.log(`   Type: ${classification.type}`);
+    logReview(`${index + 1}. ${headerStr}`);
+    logReview(`   Type: ${classification.type}`);
 
     // Print Signal for Interview classification when meaningful
     const signalDesc = getSignalDesc(cand.subject + ' ' + cand.body_snippet, cand.signal);
     if (classification.type === 'Interview' && signalDesc && signalDesc !== 'none') {
-      console.log(`   Signal: ${signalDesc}`);
+      logReview(`   Signal: ${signalDesc}`);
     }
 
     if (classification.evidence && classification.evidence.length > 0) {
-      console.log(`   Evidence: ${classification.evidence.join('; ')}`);
+      logReview(`   Evidence: ${classification.evidence.join('; ')}`);
     }
 
-    console.log(`   Suggested tracker update: ${classification.suggestedTrackerUpdate}`);
-    console.log('');
+    logReview(`   Suggested tracker update: ${classification.suggestedTrackerUpdate}`);
+    logReview('');
 
     if (matchedApplicationNums.length > 0 && classification.suggestedTrackerUpdate !== 'none' && classification.suggestedTrackerUpdate !== 'Needs Review') {
       for (const applicationNum of matchedApplicationNums) {
@@ -369,14 +372,29 @@ async function main() {
   for (const warning of proposals.warnings) console.warn(warning);
   for (const recommendation of proposals.recommendations) {
     const proposal = recommendation.proposals[0];
-    console.log(`Proposal for #${recommendation.num}: ${JSON.stringify(recommendation.company)} — ${JSON.stringify(recommendation.role)}`);
-    console.log(`   Source (unverified): ${proposal.source.kind}/${proposal.source.account_id}/${proposal.source.message_id}`);
-    console.log(`   Evidence (quoted, untrusted): ${JSON.stringify(proposal.evidence)}`);
-    console.log(`   Suggested tracker update: ${recommendation.oldStatus} → ${recommendation.newStatus}\n`);
+    logReview(`Proposal for #${recommendation.num}: ${JSON.stringify(recommendation.company)} — ${JSON.stringify(recommendation.role)}`);
+    logReview(`   Source (unverified): ${proposal.source.kind}/${proposal.source.account_id}/${proposal.source.message_id}`);
+    logReview(`   Evidence (quoted, untrusted): ${JSON.stringify(proposal.evidence)}`);
+    logReview(`   Suggested tracker update: ${recommendation.oldStatus} → ${recommendation.newStatus}\n`);
   }
   recommendations.push(...proposals.recommendations);
 
   const groupedRecommendations = groupStatusRecommendations(recommendations);
+  if (asJson) {
+    const { updates, conflicts } = groupedRecommendations;
+    const items = details && [
+      ...updates.map((a) => ({
+        tracker: a.num, currentStatus: a.oldStatus, suggestedStatuses: [a.newStatus],
+      })),
+      ...conflicts.map(({ num, choices }) => ({
+        tracker: num,
+        currentStatus: choices[0].oldStatus,
+        suggestedStatuses: [...new Set(choices.map((a) => a.newStatus))],
+      })),
+    ];
+    console.log(JSON.stringify(details ? { items } : { updates: updates.length, conflicts: conflicts.length }));
+    return;
+  }
   if (groupedRecommendations.conflicts.length > 0) {
     console.warn('Conflicting status recommendations require manual review:');
     for (const conflict of groupedRecommendations.conflicts) {

@@ -24,6 +24,8 @@ import { companyPresentation } from "@/lib/company-presentation.mjs";
 import { ApplyNext } from "@/components/apply-next";
 import { resolveHeroState, mayClaimAllClear, showsQueue, missingSourceLabel, displayCounts } from "@/lib/home/hero-state.mjs";
 import { homeFollowupRemainder } from "@/lib/home/followups-shown.mjs";
+import type { readApplicationAttention } from "@/lib/application-attention";
+import { OutreachPanel } from "@/components/home/outreach-panel";
 
 // The retention "Today": a dual-loop action queue (the maintainer's
 // "N new matches this week · M follow-ups due"). SUPPLY loop = fresh free-scan
@@ -32,18 +34,22 @@ import { homeFollowupRemainder } from "@/lib/home/followups-shown.mjs";
 // canonical files — every action dispatches a real registry action / route.
 export function TodayDashboard({
   applications,
+  outreachApplications,
   reasons,
   legitimacy,
   inbox,
   applyFacts = {},
+  attention,
 }: {
   applications: Application[];
+  outreachApplications: Pick<Application, "n" | "company" | "role">[];
   reasons: Record<string, CardReason>;
   /** Block-G legitimacy per report number, read by the page from each report. */
   legitimacy: Record<string, string>;
   inbox: Pick<InboxJob, "url" | "done">[];
   inBetween: boolean;
   applyFacts?: Record<string, { pdfOnDisk: boolean; postingUrl: string }>;
+  attention: Awaited<ReturnType<typeof readApplicationAttention>>;
 }) {
   const [followups, setFollowups] = useState<FollowUp[]>([]);
   const [overdue, setOverdue] = useState(0);
@@ -162,7 +168,11 @@ export function TodayDashboard({
     newThisWeek,
     awaitingCount: awaiting.length,
   });
-  const allClear = mayClaimAllClear(heroState);
+  const drafts = attention.outreach?.filter((entry) => entry.status === "drafted").length ?? 0;
+  const uncertain = attention.outreach?.filter((entry) => entry.status === "delivery-uncertain").length ?? 0;
+  const attentionCount = drafts + uncertain + (attention.replies?.length ?? 0);
+  const attentionUnavailable = attention.outreach === null || attention.replies === null;
+  const allClear = mayClaimAllClear(heroState) && attentionCount === 0 && !attentionUnavailable;
   const missingSources = missingSourceLabel({ followupsError, freshError });
   // Printed instead of the raw state: refetch() leaves the previous count in
   // place when a source fails, so `overdue` can still hold a number from before
@@ -249,6 +259,37 @@ export function TodayDashboard({
           <p>{missingSources} could not be loaded.</p>
           <button type="button" onClick={refetch} className="font-medium text-brand-text hover:underline">Retry updates</button>
         </div>
+      )}
+
+      {(attentionCount > 0 || attentionUnavailable || outreachApplications.length > 0 || Boolean(attention.outreach?.length)) && (
+        <Section icon={Bell} title="Outreach and replies">
+          <ul className="mb-3 grid gap-2 text-sm text-muted">
+            {attention.outreach === null && <li>Outreach history could not be loaded.</li>}
+            {drafts > 0 && (
+              <li>{drafts} outreach {drafts === 1 ? "draft" : "drafts"} awaiting confirmation</li>
+            )}
+            {uncertain > 0 && (
+              <li>{uncertain} outreach {uncertain === 1 ? "record" : "records"} with uncertain delivery</li>
+            )}
+            {attention.replies === null && <li>Reply recommendations could not be loaded.</li>}
+          </ul>
+          {attention.replies && attention.replies.length > 0 && (
+            <details className="mb-4 rounded-xl border border-border bg-surface/40 px-4 py-3 text-sm">
+              <summary className="cursor-pointer font-medium text-foreground">
+                {attention.replies.length} reply {attention.replies.length === 1 ? "recommendation" : "recommendations"} to review
+              </summary>
+              <ul className="mt-3 grid gap-2 text-muted">
+                {attention.replies.map((item) => (
+                  <li key={item.tracker}>
+                    <Link className="text-brand-text underline" href={`/pipeline/${item.tracker}`}>Application #{item.tracker}</Link>
+                    {" · "}{item.currentStatus} → {item.suggestedStatuses.join(" or ")}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {attention.outreach && <OutreachPanel entries={attention.outreach} applications={outreachApplications} />}
+        </Section>
       )}
 
       {/* A. Follow-ups due (demand loop) */}
@@ -375,13 +416,13 @@ export function TodayDashboard({
   );
 }
 
-function Section({ icon: Icon, title, hint, children }: { icon: React.ComponentType<{ className?: string }>; title: string; hint: string; children: React.ReactNode }) {
+function Section({ icon: Icon, title, hint, children }: { icon: React.ComponentType<{ className?: string }>; title: string; hint?: string; children: React.ReactNode }) {
   return (
     <section className="mt-10">
       <div className="mb-3 flex items-center gap-2">
         <Icon className="size-4 text-brand-text" />
         <h2 className="text-sm font-semibold uppercase tracking-[0.16em] text-muted">{title}</h2>
-        <span className="text-xs text-faint">· {hint}</span>
+        {hint && <span className="text-xs text-faint">· {hint}</span>}
       </div>
       {children}
     </section>

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { ApplyIssue, DriveStep } from "@/lib/apply/issue";
 import { useApply } from "@/components/apply/apply-provider";
+import { ApplyDuplicateNotice } from "@/components/apply/duplicate-notice";
 import { needsLeaveConfirmation, resolveReturnPath } from "@/lib/apply/exit.mjs";
 import { markAppliedEnabled } from "@/lib/apply/mark-applied.mjs";
 import { reopenApplyOptions } from "@/lib/apply/reopen-options.mjs";
@@ -37,6 +38,22 @@ const STYLE = `
 export function ApplyView() {
   const a = useApply();
   const [input, setInput] = useState("");
+
+  if (a.duplicateReview) {
+    return (
+      <div className="max-w-2xl">
+        <ApplyDuplicateNotice candidates={a.duplicateReview.candidates} />
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button type="button" onClick={a.duplicateReview.continueToForm} className="rounded-full bg-brand px-4 py-2 text-sm font-medium text-brand-foreground hover:bg-brand-200 max-sm:min-h-[44px]">
+            Continue to form
+          </button>
+          <button type="button" onClick={a.reset} className="rounded-full border border-border px-4 py-2 text-sm font-medium text-muted hover:text-foreground max-sm:min-h-[44px]">
+            Cancel
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (a.status === "idle" || a.status === "error") {
     return (

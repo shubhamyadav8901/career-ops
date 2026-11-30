@@ -27,6 +27,8 @@ import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { flagValue } from './lib/cli-flags.mjs';
+import { findDuplicateCandidates, loadTrackerRows } from './precheck-duplicate.mjs';
+import { resolveTrackerPath } from './tracker-utils.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -244,6 +246,12 @@ if (!detected) {
 }
 
 const { ats, companySlug, jobId } = detected;
+const rows = loadTrackerRows(resolveTrackerPath(DATA_ROOT)) ?? [];
+for (const match of findDuplicateCandidates(rows, { url: applyUrl })) {
+  if (match.previousApplication && match.certainty === 'confirmed') {
+    console.error(`Confirmed same posting as tracker #${match.num} (${match.status}). Review the existing application before submitting.`);
+  }
+}
 const pdfFile   = basename(absPdf);
 const pdfSizeKb = (statSync(absPdf).size / 1024).toFixed(1);
 const profile   = readProfile();

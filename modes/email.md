@@ -15,6 +15,17 @@ It is NOT:
 **Never submit. Never send email. Never click send.** Draft only. The candidate
 must review and send manually.
 
+When a tracker row and confirmed recipient address are available, run
+`node outreach-history.mjs check --tracker ID --recipient ADDRESS --channel email --purpose PURPOSE`
+before drafting. Pass values as an argument array. Use a stable purpose such as
+`application`, `intro`, `referral`, or `process-recovery`. Reuse the draft
+text when available or revise it under the same entry. For sent, uncertain, or replied outreach, surface the previous
+record and avoid a repeat. When the candidate asks to track the draft or has
+given standing approval to track email drafts, run the same command with
+`draft` to log its metadata. After the candidate confirms the outcome, use
+`node outreach-history.mjs record --id ENTRY_ID --status STATUS --confirm`
+with `sent`, `delivery-uncertain`, or `abandoned`.
+
 ---
 
 ## Invocation
@@ -543,4 +554,11 @@ Return in this order:
 3. Subject and email body
 4. One-line note with any missing inputs or assumptions
 
-Do not write files unless the user explicitly asks to save the draft.
+Do not write files unless the user explicitly asks. A standing approval to
+track email drafts covers outreach metadata only. Save the message body only
+on an explicit request for that draft.
+
+To save an explicitly requested draft for Today, use the existing outreach
+entry ID and pass a JSON object with `subject` and `body` to
+`node outreach-history.mjs save-draft --id ENTRY_ID` on stdin. The candidate
+can reopen the saved message from Today → Outreach and replies.

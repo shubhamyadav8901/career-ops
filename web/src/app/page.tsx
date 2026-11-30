@@ -12,6 +12,7 @@ import { OnboardingBanner } from "@/components/onboarding-banner";
 import { OnboardingProgress } from "@/components/home/onboarding-progress";
 import { FirstRunHome } from "@/components/home/first-run-home";
 import { TodayDashboard } from "@/components/home/today-dashboard";
+import { readApplicationAttention } from "@/lib/application-attention";
 
 export const dynamic = "force-dynamic"; // always read fresh local files at request time (never at build — CI has no user data)
 
@@ -37,14 +38,15 @@ export default async function Home() {
     const reportUrl = parsed.fields.find((field) => field.label === "URL")?.value ?? "";
     postingUrls[app.n] = applyPostingUrl(reportUrl, app.url, app.applyLink);
   }
-  const disks = await readCvDiskForRows(
-    awaiting.map((app) => ({
+  const [disks, attention] = await Promise.all([
+    readCvDiskForRows(awaiting.map((app) => ({
       n: app.n,
       company: app.company,
       trackerMarked: (app.pdf ?? "").includes("✅"),
       reportNumber: reportNumberFor(app.n, app, null),
-    })),
-  );
+    }))),
+    readApplicationAttention(),
+  ]);
   const applyFacts: Record<string, { pdfOnDisk: boolean; postingUrl: string }> = {};
   for (const app of awaiting) {
     applyFacts[app.n] = { pdfOnDisk: disks[app.n]?.exists ?? false, postingUrl: postingUrls[app.n] ?? "" };
@@ -55,7 +57,16 @@ export default async function Home() {
   // Once there is a tracker or an inbox, that work leads. Setup stays on the
   // page, under the queue, until the profile panel is complete.
   const dashboard = (
-    <TodayDashboard applications={applications} reasons={reasons} legitimacy={legitimacy} inbox={inbox} inBetween={phase === "in-between"} applyFacts={applyFacts} />
+    <TodayDashboard
+      applications={applications}
+      outreachApplications={snapshot.applications.map(({ n, company, role }) => ({ n, company, role }))}
+      reasons={reasons}
+      legitimacy={legitimacy}
+      inbox={inbox}
+      inBetween={phase === "in-between"}
+      applyFacts={applyFacts}
+      attention={attention}
+    />
   );
   const lead = homeLead(snapshot.applications.length > 0 || snapshot.inbox.length > 0);
   return (
