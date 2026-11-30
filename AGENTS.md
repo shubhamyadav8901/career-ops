@@ -1,5 +1,19 @@
 # career-ops: open-source AI job search agent
 
+## Agent skills
+
+### Issue tracker
+
+Read `docs/agents/issue-tracker.md` before working with engineering issues on `shubhamyadav8901/career-ops`.
+
+### Triage labels
+
+Read `docs/agents/triage-labels.md` when assigning or interpreting a triage label.
+
+### Domain docs
+
+Read `docs/agents/domain.md` before exploring domain terminology or architecture. This repo uses a single context.
+
 ## Origin
 
 Built and used by [santifer](https://santifer.io) for his own job search: 740 listings evaluated, 68 applied, 12 interviews, 1 offer, a Head of Applied AI role. The archetypes, scoring, and negotiation scripts reflect that search; his portfolio is also open source: [cv-santiago](https://github.com/santifer/cv-santiago).
