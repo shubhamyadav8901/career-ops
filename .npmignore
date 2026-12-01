@@ -6,6 +6,9 @@ data/follow-ups.md
 data/pipeline.md
 data/scan-history.tsv
 data/pdf-index.tsv
+data/telegram-review.json
+data/telegram-review.json.lock/
+data/.telegram-review-worker.lock/
 data/parser-output/**/*.json
 !data/parser-output/.gitkeep
 !data/parser-output/**/.gitkeep

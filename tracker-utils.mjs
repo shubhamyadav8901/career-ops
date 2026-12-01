@@ -121,8 +121,11 @@ export function containedReportFile(reportField, reportsRoot) {
  * @returns {string}
  */
 export function reportUrlToken(reportPath) {
-  if (!reportPath) return '';
-  const m = readFileSync(reportPath, 'utf-8').match(/\*\*URL:\*\*[ \t]*(\S+)/);
+  return reportPath ? reportUrlTokenFromText(readFileSync(reportPath, 'utf-8')) : '';
+}
+
+export function reportUrlTokenFromText(text) {
+  const m = text.match(/\*\*URL:\*\*[ \t]*(\S+)/);
   return m ? unwrapReportUrlToken(m[1]) : '';
 }
 

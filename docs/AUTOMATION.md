@@ -33,6 +33,9 @@ Three independent pieces, smallest first. You can use any of them on their own.
 > house rule that keeps the scan list itself current (companies get auto-added as
 > they come up) and the zero-token commands to validate `portals.yml` afterwards.
 
+**Phone review.** Run [Telegram job review](TELEGRAM_REVIEW.md) to receive alerts
+for completed evaluations and shortlist or skip them from a private chat.
+
 ---
 
 ## 1. Schedule the scan

@@ -50,6 +50,7 @@ These files contain your personal data, customizations, and work product. Update
 | `data/follow-ups.md` | Your follow-up history |
 | `data/outreach-history.json` | Outreach metadata for tracked openings. Stores the tracker row, recipient, channel, purpose, status, and event timestamps. Written by `outreach-history.mjs` under a local lock. Message bodies and attachments are excluded. Recipient details are private and covered by the user-layer ignore rules. |
 | `data/outreach-drafts/*.json` | Private subject and message text saved explicitly through Today or `outreach-history.mjs save-draft`. Each file belongs to a history record ID. The files are gitignored and separate from the history ledger. |
+| `data/telegram-review.json` | Private Telegram chat ID, alert attempts, and shortlist/skip decisions. Written atomically by `telegram-review.mjs`. Stores job identifiers and decision timestamps. The application tracker still owns application status. |
 | `data/active-interviews.md` | Your active interview processes, incl. inline `[process-friction]` notes (read by `process-quality.mjs`) |
 | `data/agent-inbox.md` | Your append-only request queue drained at session start (written by `agent-inbox.mjs`) |
 | `data/reply-candidates.json` | Your normalized employer-reply candidates (subject, body, sender, signal, plus optional `received_at`/`date` — read by `reply-watch.mjs`; a reliable received date is required for date-guarded company-wide rejection suggestions) |
