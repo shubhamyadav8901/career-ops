@@ -45,7 +45,7 @@ import {
   resolveTrackerPath, normalizeCompany, companiesMatchIgnoringCorporateForm,
   loadCanonicalStates, resolveCanonicalStateId,
 } from './tracker-utils.mjs';
-import { canonicalJobKey, normalizeUrl, providerPostingKey } from './url-key.mjs';
+import { canonicalJobKey, normalizeUrl, PATH_FOLD_HOSTS, providerPostingKey } from './url-key.mjs';
 import { titleIdentityKey } from './detect-reposts.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -175,8 +175,6 @@ export function companyRelation(a, b) {
   if (shorter.length >= 2 && isPrefix(shorter, longer)) return shorter.length === longer.length ? 'same' : 'parent';
   return null;
 }
-
-const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com)$/;
 
 function samePosting(a, b) {
   const job = canonicalJobKey(a);

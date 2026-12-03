@@ -11,7 +11,7 @@ These files contain your personal data, customizations, and work product. Update
 | `.career-ops-web/chats/*.json` | Local assistant conversation history (gitignored, not verified profile facts); only the chat API writes these files |
 | `.career-ops-web/cv-studio/*.json` | Your CV Studio edits to a tailored CV, one file per report number (gitignored); only the CV Studio API writes these files |
 | `.career-ops-web/runs/*.md` | Local logs for finished web worker runs, one file per job ID. A stopped evaluation records its reason, whether confirmation is required, and the message shown to the user. These files are gitignored, preserved by updates, and included in user-layer backups. Only `POST /api/runs/save` writes them. |
-| `cv.md` | Your CV in markdown |
+| `cv.md` | Your CV in markdown. An entry whose first non-blank line under its heading is `<!-- visibility: hidden -->` never reaches a generated CV; `<!-- visibility: ask -->` only with your OK per application (`verify-cv-facts.mjs --allow-ask=<id>`, the heading as a slug). The same marker works in `article-digest.md`. Renaming a heading changes its id, so an approval for the old id stops the check with an error |
 | `config/profile.yml` | Your identity, targets, comp range |
 | `config/cv-facts.json` | Your CV fact-check allowlist and forbidden phrases |
 | `config/benchmarks.yml` | Your market calibration benchmark overrides (optional; copy `templates/benchmarks.yml` here and edit — read by `funnel-velocity.mjs`) |
@@ -24,6 +24,7 @@ These files contain your personal data, customizations, and work product. Update
 | `article-digest.md` | Your proof points from portfolio |
 | `interview-prep/story-bank.md` | Your accumulated STAR+R stories |
 | `interview-prep/{company}-{role}.md` | Company-specific interview prep reports (written by `/career-ops interview-prep`) |
+| `interview-prep/{company}-{role}-plan.ics` | The `interview/plan` time blocks as a calendar file (written by `plan-ics.mjs`) |
 | `interview-prep/sessions/*.md` | Interview sessions — real transcripts + mock sessions (sensitive: real names/companies; gitignored except scaffold). Drives `patterns` Step 1b targeting signal and `interview-redflag` analysis. Scaffold files (`README.md`, `.gitkeep`) are system-owned. |
 | `documents/*` | Your profile intake sources — master CV, LinkedIn export, diplomas, reference letters, an AI assistant's export (`docs/INTAKE_AI_EXPORT.md`) (PII — gitignored except scaffold; read locally by `intake.mjs`, see `modes/intake.md`). Scaffold files (`README.md`, `.gitkeep`) are system-owned. |
 | `data/.hired-share-state.json` | Hired Wall ask-state (asked/shared/later/never per hire) — the anti-nag memory; never committed, never read by anything but `hired-share.mjs` |
@@ -51,6 +52,7 @@ These files contain your personal data, customizations, and work product. Update
 | `data/dead-boards.tsv` | Boards that returned three consecutive 404s during mass reverse ATS sweeps (written by `scan-ats-full.mjs`; unlike `data/portal-health.tsv`, this does not track the user's configured portals; re-probed after 30 days — safe to delete, the next sweep rebuilds it) |
 | `data/cache/provider-ids/<provider>.json` | Values a provider resolved on one scan and reuses on the next, one JSON object per provider (written by `scan.mjs` and `scan-ats-full.mjs` through `provider-id-cache.mjs`; join.com keeps company ids here) — safe to delete, the next scan looks them up again |
 | `data/cache/http/` | Board responses saved for a few minutes so a repeat `scan` can reuse them (written by `scan.mjs` through `providers/_http-cache.mjs`). Each file name is a hash. The URL is not stored, because a query string can carry a token. Safe to delete. The next scan downloads the boards again. |
+| `data/application-kits/*` | Your application kits from the web **New application** page (`/workspace`): one `{id}.json` per kit (pasted job description and questions, drafted cover letter, answers and outreach, plus `appliedAt` and the tracker row once marked applied) and its tailored CV draft `{id}-cv.md`. Written by `web/src/app/api/application-kit/route.ts` with atomic replacement; tracker and status changes go through `merge-tracker.mjs` and `set-status.mjs`, never written here. Contains personal data, gitignored by `data/*`. Deleting a kit removes only its drafts; the tracker row stays |
 | `data/follow-ups.md` | Your follow-up history |
 | `data/outreach-history.json` | Outreach metadata for tracked openings. Stores the tracker row, recipient, channel, purpose, status, and event timestamps. Written by `outreach-history.mjs` under a local lock. Message bodies and attachments are excluded. Recipient details are private and covered by the user-layer ignore rules. |
 | `data/outreach-drafts/*.json` | Private subject and message text saved explicitly through Today or `outreach-history.mjs save-draft`. Each file belongs to a history record ID. The files are gitignored and separate from the history ledger. |
@@ -60,7 +62,7 @@ These files contain your personal data, customizations, and work product. Update
 | `data/reply-candidates.json` | Your normalized employer-reply candidates (subject, body, sender, signal, plus optional `received_at`/`date` — read by `reply-watch.mjs`; a reliable received date is required for date-guarded company-wide rejection suggestions) |
 | `data/reply-proposals/*.json` | Local integration status proposals with quoted evidence; read-only until explicit review in `reply-watch.mjs`. Acceptance writes status plus a `[reply-proposal:<digest>]` Notes receipt atomically through `set-status.mjs`; keep receipts to prevent replay. See `docs/REPLY_PROPOSALS.md` for the v1 draft contract; the format may change until a real producer writes to the directory. |
 | `data/learning/*` | Your retro state: the candidates and reply files, pending checks, and the ledger of accepted and rejected rules (written by `learn.mjs`, never loaded into a prompt) |
-| `data/pdf-index.tsv` | PDF↔report linkage manifest (written by `generate-pdf.mjs`, read by `find.mjs`, the dashboard, and the `email` mode) |
+| `data/pdf-index.tsv` | PDF↔report linkage manifest (written by `generate-pdf.mjs`, and by `attach-pdf.mjs` for a PDF made outside career-ops, keyed `tracker:<#>` when its row has no report; read by `find.mjs`, the dashboard, and the `email` mode) |
 | `data/offers/*` | Your received offers/contracts, promise notes, prep reports, and reply drafts (PII — gitignored, written by the `offer-prep` mode) |
 | `data/outcomes/*` | Your application outcome logs and archived application artifacts (written by the `outcome` mode) |
 | `data/salary-observations.tsv` | Your append-only compensation observation log: `{tracker#}\t{date}\t{desired\|advertised\|actual}\t{amount}\t{currency}\t{source}\t{note}`. Written by interactive modes when a figure is stated/confirmed; never edited in place. Column 1 is a **tracker#** — the `#` of the row in the active tracker file (`data/applications.md` in the default layout), not a report number. The two counters diverge permanently once any row exists without a report, so a number copied off a `reports/{###}-*.md` filename can name a different application; padding is not identity, so `29` and `029` are the same row. Advertised figures come from reports' `advertised_comp` instead — reports are themselves observation sources, reached through the tracker row's Report link rather than by matching numbers. Read by `salary-gap.mjs` |
@@ -205,6 +207,8 @@ These files contain system logic, scripts, templates, and instructions that impr
 | `plugins.mjs` | Plugin CLI (list/run/available/add/new/enable/skill/trust/remove) |
 | `plugins-registry/` | Curated community plugins, one `<id>.json` per plugin (the trust root) |
 | `plugin-install.mjs` / `plugin-audit.mjs` / `validate-plugin-registry.mjs` | Plugin install/audit/registry-validation utilities |
+| `templates-registry/` | Curated community template packs, one `<id>.json` per pack (the trust root) |
+| `validate-template-registry.mjs` / `lib/templates-registry.mjs` | Template-pack registry shape gate and loader |
 | `seeds/` | Scanner seed sources: the VC portfolio fetchers (`seeds/vc-portfolios.mjs`) and the employer registry's tools: validator, inbox rules, importer and fold (`seeds/employers-*.mjs`) |
 | `config/plugins.example.yml` | Plugin activation template (seed for `config/plugins.yml`) |
 | `opencode.example.json` | OpenCode project config template (seed for `opencode.json`; ships Playwright MCP registration) |
