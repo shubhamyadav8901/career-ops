@@ -315,6 +315,37 @@ hiringRoomHelp.result === 'uncertain' && hiringRoomHelp.code === 'no_apply_contr
   ? pass('the "¿Cómo me postulo?" help link is not an Apply control')
   : fail(`the help link alone classified ${hiringRoomHelp.result}/${hiringRoomHelp.code}, expected uncertain/no_apply_control`);
 
+console.log('\nliveness-core — the Computrabajo Apply control');
+
+// Computrabajo labels Apply "Postularme". Without a pattern for it every live
+// posting read no_apply_control and scan --verify dropped it (16 of 83 on
+// 2026-11-18). The label counts at the start of a control only, so a help link
+// such as "¿Cómo postularme?" is not an Apply control.
+const computrabajoUrl = 'https://ar.computrabajo.com/ofertas-de-trabajo/oferta-de-trabajo-de-administrador-de-infraestructura-y-seguridad-it-en-rosario-003A801106BD682E61373E686DCF3405';
+const computrabajoBody = 'Descripción de la oferta\nAdministrar y mantener la infraestructura de servidores físicos y virtuales, redes, storage y servicios en la nube.\n'.repeat(4);
+for (const label of ['Postularme', 'Postularme ahora']) {
+  const computrabajoApply = classifyLiveness({
+    status: 200,
+    requestedUrl: computrabajoUrl,
+    finalUrl: computrabajoUrl,
+    bodyText: computrabajoBody,
+    applyControls: ['Guardar', label],
+  });
+  computrabajoApply.result === 'active' && computrabajoApply.code === 'apply_control_visible'
+    ? pass(`"${label}" marks a Computrabajo posting active`)
+    : fail(`"${label}" classified ${computrabajoApply.result}/${computrabajoApply.code}, expected active/apply_control_visible`);
+}
+const computrabajoHelp = classifyLiveness({
+  status: 200,
+  requestedUrl: computrabajoUrl,
+  finalUrl: computrabajoUrl,
+  bodyText: computrabajoBody,
+  applyControls: ['Guardar', '¿Cómo postularme?'],
+});
+computrabajoHelp.result === 'uncertain' && computrabajoHelp.code === 'no_apply_control'
+  ? pass('the "¿Cómo postularme?" help link is not an Apply control')
+  : fail(`the help link alone classified ${computrabajoHelp.result}/${computrabajoHelp.code}, expected uncertain/no_apply_control`);
+
 console.log('\nliveness-core — Bulgarian apply controls');
 
 // dev.bg and zaplata.bg label Apply "Кандидатствай", wherewework.bg
@@ -975,3 +1006,29 @@ for (const notice of ['Når søknadsfristen er utløpt, blir søkerlisten offent
     ? pass(`"${notice}" leaves a Norwegian posting active`)
     : fail(`"${notice}" classified ${open.result}/${open.code}, expected active/apply_control_visible`);
 }
+
+console.log('\nliveness-core — the ITJobs.pt closed-ad banner');
+
+// ITJobs.pt answers a closed ad with HTTP 200, the banner below and a list of
+// related live ads; the apply addresses of a live ad sit behind a sign-in, so
+// neither page has an apply control. Before the pattern both read
+// no_apply_control (uncertain) and a closed ad was never dropped.
+const itjobsUrl = 'https://www.itjobs.pt/oferta/517413/devsecops';
+const itjobsRelated = 'Outros anúncios relacionados poderão ser do seu interesse:\nSenior DevSecOps Engineer\nLisboa\nPlatform Engineer\nPorto\n'.repeat(3);
+const itjobs = (bodyText, applyControls = []) => classifyLiveness({ status: 200, requestedUrl: itjobsUrl, finalUrl: itjobsUrl, bodyText, applyControls });
+for (const banner of [
+  'Anúncio inactivo\nO anúncio que procura expirou ou terá já sido removido.',
+  'O ANUNCIO QUE PROCURA EXPIROU OU TERA JA SIDO REMOVIDO',
+]) {
+  for (const controls of [[], ['Candidatar']]) {
+    const r = itjobs(`${banner}\n${itjobsRelated}`, controls);
+    r.result === 'expired' && r.code === 'expired_body'
+      ? pass(`ITJobs.pt "${banner.split('\n').pop()}" -> expired (controls: ${controls.length})`)
+      : fail(`ITJobs.pt closed ad classified ${r.result}/${r.code}, expected expired/expired_body`);
+  }
+}
+// A live ad whose copy says a certificate or a contract expired stays as it was.
+const itjobsLive = itjobs(`DevSecOps Engineer\nO certificado do anúncio anterior expirou; procuramos alguém para o renovar.\n${itjobsRelated}`);
+itjobsLive.result !== 'expired'
+  ? pass('ITJobs.pt live ad that mentions "expirou" elsewhere is not read as closed')
+  : fail(`ITJobs.pt live ad classified ${itjobsLive.result}/${itjobsLive.code}, expected not expired`);

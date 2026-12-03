@@ -11,7 +11,12 @@
  *        [--req JR-1234] [--url https://...] [--json]
  *
  * Candidates are ranked strongest first, reusing the repo's own matchers:
- *   1. url / req   exact URL or authoritative provider posting ID, or the same requisition ID
+ *   1. url / req   the same posting URL (normalizeUrl(), or another spelling that
+ *                  canonicalJobKey() reads as the same posting: an id it extracts,
+ *                  like a Greenhouse id on another host or a LinkedIn slug URL, or
+ *                  a form it folds on an ATS host, like a Lever `/apply` page;
+ *                  never its generic folds of case, slashes or query), or the
+ *                  same requisition ID
  *                  (REQ_NUMBER_RE via extractReqNumber) at the same or a parent
  *                  company. A bare req ID with an unrelated company never counts.
  *                  Requisition labels are normalized, so JR9727 == JR-9727 == 9727.
@@ -40,7 +45,7 @@ import {
   resolveTrackerPath, normalizeCompany, companiesMatchIgnoringCorporateForm,
   loadCanonicalStates, resolveCanonicalStateId,
 } from './tracker-utils.mjs';
-import { normalizeUrl, providerPostingKey } from './url-key.mjs';
+import { canonicalJobKey, normalizeUrl, PATH_FOLD_HOSTS, providerPostingKey } from './url-key.mjs';
 import { titleIdentityKey } from './detect-reposts.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -171,6 +176,15 @@ export function companyRelation(a, b) {
   return null;
 }
 
+function samePosting(a, b) {
+  const job = canonicalJobKey(a);
+  if (!job || job !== canonicalJobKey(b)) return false;
+  if (!job.includes('://')) return true;
+  const na = normalizeUrl(a);
+  const nb = normalizeUrl(b);
+  return Boolean(na && nb) && PATH_FOLD_HOSTS.test(new URL(job).hostname) && new URL(na).search === new URL(nb).search;
+}
+
 /**
  * Rank tracker rows that could be the same opening as the candidate posting.
  * Pure: takes parsed rows, returns candidates.
@@ -193,7 +207,7 @@ export function findDuplicateCandidates(rows, { company = '', title = '', req = 
     const sameProvider = wantProviderId && providerPostingKey(row.url) === wantProviderId;
     const urlConflict = (wantReq && rowReq && !sameReq) || (company && row.company && rel !== 'same')
       || (wantTitleKey && row.role && !sameTitle);
-    if (sameUrl || sameProvider) {
+    if (sameUrl || sameProvider || (wantUrl && samePosting(url, row.url))) {
       reason = 'url';
     } else if (sameReq && rel) {
       reason = 'req';
@@ -206,7 +220,7 @@ export function findDuplicateCandidates(rows, { company = '', title = '', req = 
     }
     if (!reason) continue;
     const detail = {
-      url: sameUrl ? 'same posting URL' : 'same provider posting ID', req: `same requisition ${wantReq}`,
+      url: sameProvider && !sameUrl ? 'same provider posting ID' : 'same posting URL', req: `same requisition ${wantReq}`,
       'same-title': 'same company, same title', 'parent-org': 'same parent organisation, similar title',
       'similar-title': 'same company, similar title',
     }[reason];
@@ -235,11 +249,19 @@ function formatLine(c) {
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
+  const company = flagValue(args, '--company');
+  const url = flagValue(args, '--url');
+  for (const [flag, value] of [['--company', company], ['--url', url]]) {
+    if (value?.trim() === '') {
+      console.error(`precheck-duplicate: ${flag} requires a value.\n${USAGE}`);
+      process.exit(1);
+    }
+  }
   const input = {
-    company: flagValue(args, '--company') || '',
+    company: company ?? '',
     title: flagValue(args, '--title') || '',
     req: flagValue(args, '--req') || '',
-    url: flagValue(args, '--url') || '',
+    url: url ?? '',
   };
   const json = args.includes('--json');
   if (!input.company && !input.url) {
