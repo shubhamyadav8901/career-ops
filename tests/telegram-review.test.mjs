@@ -21,9 +21,9 @@ function fixture(t) {
   };
   return {
     root, calls, review: () => createTelegramReview({ root, chatId, minScore: 4, telegram }),
-    addJob(num, { score = 4.5, company = 'Acme', status = 'Evaluated', jd, notes = '' } = {}) {
+    addJob(num, { score = 4.5, company = 'Acme', role = 'Platform Engineer', status = 'Evaluated', jd, notes = '' } = {}) {
       const filename = `${num}-acme-2026-11-30.md`;
-      rows.push(`| ${num} | 2026-11-30 | ${company} | Platform Engineer | ${score}/5 | ${status} | — | [Report](../reports/${filename}) | ${notes} |`);
+      rows.push(`| ${num} | 2026-11-30 | ${company} | ${role} | ${score}/5 | ${status} | — | [Report](../reports/${filename}) | ${notes} |`);
       writeFileSync(join(root, 'data/applications.md'), [
         '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
         '|---|---|---|---|---|---|---|---|---|', ...rows, '',
@@ -80,7 +80,7 @@ test('a fresh match alerts once and can be reviewed and shortlisted in Telegram 
   assert.match(card(f.calls).text, /Shortlisted/);
   await review.handle(command('/review'));
   await review.handle(tap(button(card(f.calls), 'Shortlisted')));
-  await review.handle(tap(button(card(f.calls), 'Platform Engineer · Acme · 4.5/5')));
+  await review.handle(tap(button(card(f.calls), 'Open 1')));
   assert.match(card(f.calls).text, /Acme[\s\S]*Shortlisted/);
 });
 
@@ -135,7 +135,7 @@ test('application history and a long archived description are navigable', async 
   assert.match(card(f.calls).text, /Start of description/);
 });
 
-test('the worker acknowledges a Telegram update only after handling it', async t => {
+test('the worker registers commands for the paired chat before polling and acknowledges updates after handling', async t => {
   const { runTelegramWorker } = await import('../telegram-review.mjs');
   const f = fixture(t);
   f.addJob(1);
@@ -143,17 +143,43 @@ test('the worker acknowledges a Telegram update only after handling it', async t
   const requests = [];
   const telegram = async (method, args) => {
     requests.push({ method, args });
+    if (method === 'getMyCommands') return [];
+    if (method === 'setMyCommands') return true;
     if (method !== 'getUpdates') return { message_id: 100 };
-    if (requests.length === 1) return [{ update_id: 890, ...command('/review') }];
+    if (args.offset === undefined) return [{ update_id: 890, ...command('/review') }];
     controller.abort();
     return [];
   };
   const review = createTelegramReview({ root: f.root, chatId, minScore: 4, telegram });
-  await runTelegramWorker({ review, telegram, signal: controller.signal });
-  assert.deepEqual(requests.map(({ method }) => method), ['getUpdates', 'sendMessage', 'getUpdates']);
-  assert.equal(requests[0].args.offset, undefined);
-  assert.equal(requests[2].args.offset, 891);
-  assert.match(requests[1].args.text, /Pending jobs \(1\)/);
+  await runTelegramWorker({ review, telegram, chatId, signal: controller.signal });
+  assert.deepEqual(requests.map(({ method }) => method), ['getMyCommands', 'setMyCommands', 'getUpdates', 'sendMessage', 'getUpdates']);
+  assert.deepEqual(requests[0].args.scope, { type: 'chat', chat_id: chatId });
+  assert.deepEqual(requests[1].args.scope, requests[0].args.scope);
+  assert.deepEqual(requests[1].args.commands.map(row => row.command), ['start', 'review', 'help']);
+  assert.equal(requests[2].args.offset, undefined);
+  assert.equal(requests[4].args.offset, 891);
+  assert.match(requests[3].args.text, /Pending jobs \(1\)/);
+});
+
+test('a temporary command menu failure leaves /help usable', async t => {
+  const { runTelegramWorker } = await import('../telegram-review.mjs');
+  const f = fixture(t);
+  const controller = new AbortController();
+  const warnings = [];
+  const telegram = async (method, args) => {
+    if (method === 'getMyCommands') throw new Error('Telegram command lookup failed');
+    if (method === 'getUpdates' && args.offset === undefined) return [{ update_id: 890, ...command('/help') }];
+    if (method === 'getUpdates') {
+      controller.abort();
+      return [];
+    }
+    f.calls.push({ method, args });
+    return { message_id: 100 };
+  };
+  const review = createTelegramReview({ root: f.root, chatId, minScore: 4, telegram });
+  await runTelegramWorker({ review, telegram, chatId, signal: controller.signal, warn: warning => warnings.push(warning) });
+  assert.deepEqual(warnings, ['Telegram command lookup failed']);
+  assert.match(card(f.calls).text, /Career Ops job review/);
 });
 
 test('an ambiguous Telegram send leaves a job reviewable without a second alert', async t => {
@@ -211,7 +237,7 @@ test('an explicit tracker override uses its workspace for job details and decisi
   process.env.CAREER_OPS_TRACKER = join(external.root, 'data/applications.md');
 
   await local.review().handle(command('/review'));
-  await local.review().handle(tap(button(card(local.calls), 'Platform Engineer · Acme · 4.5/5')));
+  await local.review().handle(tap(button(card(local.calls), 'Open 1')));
   await local.review().handle(tap(button(card(local.calls), 'Job description')));
   assert.match(card(local.calls).text, /External tracker description/);
   assert.doesNotMatch(card(local.calls).text, /Private local description/);
@@ -226,7 +252,7 @@ test('migrating the legacy tracker preserves a saved shortlist decision', async 
   renameSync(join(f.root, 'data/applications.md'), join(f.root, 'applications.md'));
   const review = f.review();
   await review.handle(command('/review'));
-  await review.handle(tap(button(card(f.calls), 'Platform Engineer · Acme · 4.5/5')));
+  await review.handle(tap(button(card(f.calls), 'Open 1')));
   await review.handle(tap(button(card(f.calls), 'Shortlist')));
   renameSync(join(f.root, 'applications.md'), join(f.root, 'data/applications.md'));
 
@@ -252,13 +278,18 @@ test('a permanently rejected reply does not block later taps and a confirmed idl
   };
   const batches = [[{ update_id: 90 }, { update_id: 91 }], [], [{ update_id: 3 }]];
   const telegram = async (method, args) => {
+    if (method === 'getMyCommands') return [
+      { command: 'start', description: 'Welcome and quick guide' },
+      { command: 'review', description: 'Browse jobs and review decisions' },
+      { command: 'help', description: 'Learn how to use the bot' },
+    ];
     assert.equal(method, 'getUpdates');
     offsets.push(args.offset);
     if (batches.length) return batches.shift();
     controller.abort();
     return [];
   };
-  await runTelegramWorker({ review, telegram, signal: controller.signal, warn: warning => warnings.push(warning) });
+  await runTelegramWorker({ review, telegram, chatId, signal: controller.signal, warn: warning => warnings.push(warning) });
   assert.deepEqual(offsets, [undefined, 92, undefined, 4]);
   assert.deepEqual(handled, [90, 91, 3]);
   assert.deepEqual(warnings, ['Telegram rejected the reply']);
@@ -269,12 +300,19 @@ test('startup and an immediate review command share one inbox across a worker re
   await f.review().handle(command('/start secret-pairing-code'));
   assert.equal(f.calls.length, 0);
   await f.review().handle(command('/start'));
+  assert.match(card(f.calls).text, /Career Ops job review/);
+  assert.match(card(f.calls).text, /4\/5 or higher/);
   assert.match(card(f.calls).text, /Pending jobs \(0\)/);
   assert.match(card(f.calls).text, /No jobs to review/);
   f.addJob(1);
   await f.review().handle(command('/review'));
-  assert.deepEqual(f.calls.map(call => call.method), ['sendMessage', 'editMessageText']);
+  assert.doesNotMatch(card(f.calls).text, /Career Ops job review/);
   assert.match(card(f.calls).text, /Pending jobs \(1\)/);
+  await f.review().handle(command('/help@career_ops_bot'));
+  assert.match(card(f.calls).text, /Shortlist or Skip/);
+  assert.deepEqual(f.calls.map(call => call.method), ['sendMessage', 'editMessageText', 'editMessageText']);
+  await f.review().handle(command('/help', { from: { id: 2 } }));
+  assert.equal(f.calls.length, 3);
 });
 
 test('Review jobs opens the inbox and a skipped job can be reopened after a restart', async t => {
@@ -285,31 +323,98 @@ test('Review jobs opens the inbox and a skipped job can be reopened after a rest
   await review.notify();
   await review.handle(tap(button(card(f.calls), 'Review jobs')));
   assert.match(card(f.calls).text, /Pending jobs \(1\)/);
-  await review.handle(tap(button(card(f.calls), 'Platform Engineer · Acme · 4.5/5')));
+  await review.handle(tap(button(card(f.calls), 'Open 1')));
   await review.handle(tap(button(card(f.calls), 'Skip')));
   assert.match(card(f.calls).text, /Skipped/);
   await f.review().handle(tap(button(card(f.calls), 'Review jobs')));
   assert.match(card(f.calls).text, /Pending jobs \(0\)/);
   await f.review().handle(tap(button(card(f.calls), 'Skipped')));
   assert.match(card(f.calls).text, /Skipped \(1\)/);
-  await f.review().handle(tap(button(card(f.calls), 'Platform Engineer · Acme · 4.5/5')));
+  await f.review().handle(tap(button(card(f.calls), 'Open 1')));
   assert.match(card(f.calls).text, /Acme[\s\S]*Skipped/);
   assert.ok(!card(f.calls).reply_markup.inline_keyboard.flat().some(item => item.text === 'Shortlist' || item.text === 'Skip'));
 });
 
-test('the inbox pages forward and back without losing a pending match', async t => {
+test('the review list shows the full title, company, score, and posting date before opening a job', async t => {
   const f = fixture(t);
-  for (let n = 1; n <= 7; n++) f.addJob(n, { company: `Company ${n}` });
+  const role = 'Senior Software Development Engineer (Windows Endpoint, Data Protection, and Cross-Platform C++)';
+  const company = 'Enterprise Security Products International';
+  f.addJob(1, { role, company, score: 4.9, notes: 'Posted:2026-10-10; posted 2026-11-08; posted: 2026-10-12' });
+  f.addJob(2, { score: 4.3, notes: 'Invite posted: 2026-11-01' });
+  const review = f.review();
+  await review.handle(command('/review'));
+  const listing = card(f.calls);
+  assert.ok(listing.text.includes(role));
+  assert.ok(listing.text.includes(company));
+  assert.match(listing.text, /4\.9\/5 · Posted 2026-11-08/);
+  assert.match(listing.text, /4\.3\/5 · Posting date unavailable/);
+  await review.handle(tap(button(listing, 'Open 1')));
+  assert.match(card(f.calls).text, /Posted: 2026-11-08/);
+});
+
+test('job folders show the highest scores first', async t => {
+  const f = fixture(t);
+  f.addJob(1, { company: 'Highest', score: 4.9 });
+  f.addJob(2, { company: 'Lowest', score: 4.1 });
+  f.addJob(3, { company: 'Higher', score: 4.8 });
+  f.addJob(4, { company: 'Lower', score: 4.3 });
+  f.addJob(5, { company: 'An Employer Name Long Enough To Truncate The Job Label In Telegram', score: 4.6 });
+  const review = f.review();
+  await review.handle(command('/review'));
+  const scores = () => [...card(f.calls).text.matchAll(/ · (\d+(?:\.\d+)?)\/5 · /g)].map(match => match[1]);
+  assert.deepEqual(scores(), ['4.9', '4.8', '4.6', '4.3', '4.1']);
+
+  for (const [name, score, decision] of [
+    ['Lowest', 4.1, 'Shortlist'], ['Highest', 4.9, 'Shortlist'],
+    ['Lower', 4.3, 'Skip'], ['Higher', 4.8, 'Skip'],
+  ]) {
+    const listing = card(f.calls);
+    const number = listing.text.split('\n\n').findIndex(entry => entry.includes(`\n${name} · ${score}/5`));
+    assert.ok(number > 0, `Expected job from ${name}`);
+    await review.handle(tap(button(listing, `Open ${number}`)));
+    await review.handle(tap(button(card(f.calls), decision)));
+    await review.handle(tap(button(card(f.calls), 'Review jobs')));
+  }
+  await review.handle(tap(button(card(f.calls), 'Shortlisted')));
+  assert.deepEqual(scores(), ['4.9', '4.1']);
+  await review.handle(tap(button(card(f.calls), 'Skipped')));
+  assert.deepEqual(scores(), ['4.8', '4.3']);
+});
+
+test('the inbox pages forward and back in score order, with the newest evaluations first on ties', async t => {
+  const f = fixture(t);
+  for (let n = 1; n <= 7; n++) f.addJob(n, { company: `Company ${n}`, score: n === 7 ? 4.1 : 4.5 });
   const review = f.review();
   await review.handle(command('/review'));
   const initial = card(f.calls);
   assert.match(initial.text, /Page 1\/2/);
-  button(initial, 'Platform Engineer · Company 7 · 4.5/5');
+  assert.match(initial.text, /1\. Platform Engineer\nCompany 6 · 4\.5\/5/);
+  assert.match(initial.text, /6\. Platform Engineer\nCompany 1 · 4\.5\/5/);
+  button(initial, 'Open 6');
   await review.handle(tap(button(initial, 'Next ›')));
   assert.match(card(f.calls).text, /Page 2\/2/);
-  button(card(f.calls), 'Platform Engineer · Company 1 · 4.5/5');
+  assert.match(card(f.calls).text, /1\. Platform Engineer\nCompany 7 · 4\.1\/5/);
+  button(card(f.calls), 'Open 1');
   await review.handle(tap(button(card(f.calls), '‹ Previous')));
   assert.deepEqual(card(f.calls).reply_markup, initial.reply_markup);
+});
+
+test('long job titles move to the next page before exceeding the Telegram message limit', async t => {
+  const f = fixture(t);
+  const title = 'Endpoint security engineer ' + 'Cross-platform '.repeat(60) + 'end of title';
+  for (let num = 1; num <= 4; num++) f.addJob(num, { role: title, company: `Company ${num}` });
+  const review = f.review();
+  await review.handle(command('/help'));
+  const first = card(f.calls);
+  assert.match(first.text, /Page 1\/2/);
+  assert.ok([...first.text].length <= 4096);
+  assert.equal(first.text.split(title).length - 1, 3);
+  await review.handle(tap(button(first, 'Next ›')));
+  const next = card(f.calls);
+  assert.match(next.text, /Page 2\/2/);
+  assert.ok(next.text.includes(title));
+  await review.handle(tap(button(next, 'Open 1')));
+  assert.match(card(f.calls).text, /end of title · Company 1/);
 });
 
 test('the description opens an archived PDF and displays a permanent Telegram rejection', async t => {
@@ -324,7 +429,7 @@ test('the description opens an archived PDF and displays a permanent Telegram re
     return { message_id: 100 };
   } });
   await review.handle(command('/review'));
-  await review.handle(tap(button(card(f.calls), 'Platform Engineer · Acme · 4.5/5')));
+  await review.handle(tap(button(card(f.calls), 'Open 1')));
   await review.handle(tap(button(card(f.calls), 'Job description')));
   const pdf = button(card(f.calls), 'Get archived PDF');
   await review.handle(tap(pdf));

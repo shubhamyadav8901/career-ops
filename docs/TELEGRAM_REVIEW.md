@@ -3,9 +3,10 @@
 Career Ops sends a card when a completed evaluation meets your fit cutoff. Open
 **Fit & gaps**, **Job description**, or **Application history** in the private
 chat. Tap **Overview** to return to the summary. **Shortlist** and **Skip**
-save your decision on the Mac. Use **Review jobs** or `/review` to switch
-among pending, shortlisted, and skipped jobs. If you send `/start` and
-`/review` together, the bot refreshes the same list in the chat.
+save your decision on the Mac. Open Telegram's command menu in your paired
+chat for `/start` or `/help` to see the guide, and `/review` to browse pending,
+shortlisted, and skipped jobs. You can also use **Review jobs** on a job card.
+Commands sent together refresh the same message in the chat.
 
 The worker reads evaluated rows and linked reports in your Career Ops data root.
 Keep your existing scan and evaluation workflow running to produce new reports.

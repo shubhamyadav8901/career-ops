@@ -48,6 +48,9 @@ process.env.CAREER_OPS_BROWSER_AUTODETECT = '';
 // the tracker override above. A test that wants the painter sets it itself.
 process.env.CAREER_OPS_PDF_SHARED = '';
 
+// Keep Workday's timing fixtures independent of shell and .env customization.
+process.env.CAREER_OPS_WORKDAY_REQUEST_DELAY_MS = '';
+
 // The same rule for the data root itself, which is where everything else a
 // script reads and writes is resolved from (#5113). Left alone, the suite ran
 // against whatever the shell pointed at: with CAREER_OPS_ROOT exported the way

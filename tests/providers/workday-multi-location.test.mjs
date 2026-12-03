@@ -473,20 +473,9 @@ for (const [label, detailImpl] of [
 
 // ─── ITEM 2: inter-page delay is pinned ──────────────────────────────────────
 //
-// The line `if (attempted > 1) await sleep(INTER_PAGE_DELAY_MS, ctx)` spaces
-// the detail GETs the same way the pagination loop spaces page requests — one
-// delay per posting AFTER the first, i.e. `attempted - 1` calls in total.
-// Without a counting sleep in the ctx the assertion would stay green even if
-// that line were deleted, because the default `sleep: async () => {}` never
-// records anything. The ctx `extra` argument carries the counting sleep so the
-// assertion is driven by the real production code path.
-//
-// INTER_PAGE_DELAY_MS is 250 (workday.mjs). That value is not re-exported, but
-// the test can infer it from the observed calls: every call must be exactly 250.
+// Four details follow one listing page, so four waits separate the requests.
 {
-  const EXPECTED_DELAY_MS = 250; // matches INTER_PAGE_DELAY_MS in workday.mjs
-  // Four placeholder postings: first costs zero sleeps, the next three each cost
-  // one, for a total of three sleep calls — one fewer than the number attempted.
+  const EXPECTED_DELAY_MS = 1000;
   const PAGE_WITH_PLACEHOLDERS = {
     total: 4,
     jobPostings: Array.from({ length: 4 }, (_, i) => ({
@@ -503,16 +492,13 @@ for (const [label, detailImpl] of [
   }, {
     sleep: async (ms) => { sleepCalls.push(ms); },
   })));
-  // Four postings attempted → three inter-posting delays (one before each
-  // posting after the first). Deleting the `if (attempted > 1) await sleep(...)`
-  // production line causes `sleepCalls` to be empty, turning this red.
-  if (sleepCalls.length === 3) {
-    pass('workday.fetch() sleeps between detail requests: one fewer sleep than postings attempted');
+  if (sleepCalls.length === 4) {
+    pass('workday.fetch() sleeps before all four detail requests, including the first after the listing page');
   } else {
-    fail(`expected 3 inter-detail sleeps for 4 placeholder postings, got ${sleepCalls.length}`);
+    fail(`expected 4 sleeps for 4 placeholder postings, got ${sleepCalls.length}`);
   }
   if (sleepCalls.every((ms) => ms === EXPECTED_DELAY_MS)) {
-    pass(`each inter-detail sleep is exactly INTER_PAGE_DELAY_MS (${EXPECTED_DELAY_MS}ms)`);
+    pass(`each wait is ${EXPECTED_DELAY_MS}ms`);
   } else {
     fail(`inter-detail sleep values were ${JSON.stringify(sleepCalls)}, expected all ${EXPECTED_DELAY_MS}`);
   }

@@ -16,10 +16,36 @@ const usage = `Usage:
 Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in the environment.
 TELEGRAM_MIN_SCORE sets the fit cutoff out of 5 (default 4).`;
 
-export async function runTelegramWorker({ review, telegram, signal, warn = console.error }) {
+const reviewCommands = [
+  { command: 'start', description: 'Welcome and quick guide' },
+  { command: 'review', description: 'Browse jobs and review decisions' },
+  { command: 'help', description: 'Learn how to use the bot' },
+];
+
+async function syncReviewCommands(telegram, chatId) {
+  const scope = { type: 'chat', chat_id: chatId };
+  const current = await telegram('getMyCommands', { scope });
+  const matches = current.length === reviewCommands.length && reviewCommands.every(
+    (entry, index) => entry.command === current[index].command && entry.description === current[index].description,
+  );
+  if (!matches) await telegram('setMyCommands', { scope, commands: reviewCommands });
+}
+
+export async function runTelegramWorker({ review, telegram, chatId, signal, warn = console.error }) {
+  let nextCommandSync = 0;
   let offset;
   while (!signal.aborted) {
     try {
+      if (Date.now() >= nextCommandSync) {
+        try {
+          await syncReviewCommands(telegram, chatId);
+          nextCommandSync = Infinity;
+        } catch (error) {
+          if (error.fatal || signal.aborted) throw error;
+          warn(error.message);
+          nextCommandSync = error.permanent ? Infinity : Date.now() + (error.retryAfter ?? 30) * 1000;
+        }
+      }
       await review.notify();
       const updates = await telegram('getUpdates', { offset, timeout: 5, allowed_updates: ['message', 'callback_query'] });
       // A successful empty poll confirms previous updates. Drop the offset so
@@ -95,7 +121,7 @@ async function main(args, env) {
   try {
     await telegram('getMe');
     console.log(`Telegram job review running with a minimum score of ${minScore}/5.`);
-    await runTelegramWorker({ review: createTelegramReview({ root, chatId, minScore, telegram }), telegram, signal: controller.signal });
+    await runTelegramWorker({ review: createTelegramReview({ root, chatId, minScore, telegram }), telegram, chatId, signal: controller.signal });
   } finally {
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);

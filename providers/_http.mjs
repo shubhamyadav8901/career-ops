@@ -776,11 +776,11 @@ export function isRetryableError(err) {
  *
  * @param {() => Promise<any>} request - Performs one attempt.
  * @param {{ sleep?: (ms: number) => Promise<void> }} ctx - Transport context (may supply a test clock).
- * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number }} [policy]
+ * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number, minDelayMs?: number }} [policy]
  * @returns {Promise<any>} Whatever `request` resolves to on its first success.
  */
 async function withRetry(request, ctx, policy = {}) {
-  const { retries, baseDelayMs, maxDelayMs } = { ...RETRY_DEFAULTS, ...policy };
+  const { retries, baseDelayMs, maxDelayMs, minDelayMs = 0 } = { ...RETRY_DEFAULTS, ...policy };
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
@@ -814,7 +814,7 @@ async function withRetry(request, ctx, policy = {}) {
       // Interruptible: if the board's watchdog fires during the backoff, stop
       // waiting and give up rather than sleeping out the delay and then issuing
       // a doomed attempt (#5570).
-      await abortableSleep(delayMs, ctx, currentAbortSignal());
+      await abortableSleep(Math.max(minDelayMs, delayMs), ctx, currentAbortSignal());
       if (currentAbortSignal()?.aborted) throw lastErr;
     }
   }
@@ -827,7 +827,7 @@ async function withRetry(request, ctx, policy = {}) {
  * @param {{ fetchJson: (url: string, opts?: FetchOptions) => Promise<any>, sleep?: (ms: number) => Promise<void> }} ctx - Transport context.
  * @param {string} url - Absolute URL.
  * @param {FetchOptions} [opts] - Passed through to ctx.fetchJson.
- * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number }} [policy]
+ * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number, minDelayMs?: number }} [policy]
  * @returns {Promise<any>} Parsed JSON.
  */
 export async function fetchJsonWithRetry(ctx, url, opts = {}, policy = {}) {
@@ -850,7 +850,7 @@ export async function fetchJsonWithRetry(ctx, url, opts = {}, policy = {}) {
  * @param {{ fetchText: (url: string, opts?: FetchOptions) => Promise<string>, sleep?: (ms: number) => Promise<void> }} ctx - Transport context.
  * @param {string} url - Absolute URL.
  * @param {FetchOptions} [opts] - Passed through to ctx.fetchText.
- * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number }} [policy]
+ * @param {{ retries?: number, baseDelayMs?: number, maxDelayMs?: number, minDelayMs?: number }} [policy]
  * @returns {Promise<string>} Response body.
  */
 export async function fetchTextWithRetry(ctx, url, opts = {}, policy = {}) {
@@ -867,7 +867,7 @@ export async function fetchTextWithRetry(ctx, url, opts = {}, policy = {}) {
  * @param {{fetchResponse: Function, sleep?: Function}} ctx - Transport context.
  * @param {string} url - Absolute URL.
  * @param {object} [opts] - Passed through to ctx.fetchResponse.
- * @param {{retries?: number, baseDelayMs?: number, maxDelayMs?: number}} [policy]
+ * @param {{retries?: number, baseDelayMs?: number, maxDelayMs?: number, minDelayMs?: number}} [policy]
  * @returns {Promise<Response>}
  */
 export async function fetchResponseWithRetry(ctx, url, opts = {}, policy = {}) {

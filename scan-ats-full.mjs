@@ -70,7 +70,7 @@ import { isResolverFailure, dnsPacingStats } from './providers/_dns-cache.mjs';
 import greenhouse from './providers/greenhouse.mjs';
 import lever from './providers/lever.mjs';
 import ashby from './providers/ashby.mjs';
-import workday, { WORKDAY_TRUNCATED_REASON } from './providers/workday.mjs';
+import workday, { WORKDAY_TRUNCATED_REASON, workdayPacingAllowanceMs } from './providers/workday.mjs';
 import icims from './providers/icims.mjs';
 import bamboohr from './providers/bamboohr.mjs';
 import paylocity, { boardUrl as paylocityBoardUrl } from './providers/paylocity.mjs';
@@ -1277,7 +1277,6 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
     } catch { /* unroutable history is a skipped seed, not a failed network request */ }
   }
   let errors = 0;
-  const timeoutMs = opts.companyTimeoutMs ?? COMPANY_TIMEOUT_MS;
   const withHostSlot = createKeyedLimiter(SINGLE_HOST_CONCURRENCY);
   // An arbitrary provider may ignore cancellation or never settle. Once one
   // request times out, quarantine that host for the rest of this run: queued
@@ -1287,6 +1286,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
   const quarantinedHosts = new Set();
 
   await parallelEach(scannable, CONCURRENCY, async ({ seed, provider, entry }) => {
+    const timeoutMs = opts.companyTimeoutMs ?? companyTimeoutMs(provider, entry);
     const hostKey = (() => {
       try { return new URL(entry.careers_url).hostname.toLowerCase(); } catch { return seed.vendor; }
     })();
@@ -1343,6 +1343,10 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
 // timeouts in _http.mjs, an unforeseen hang (DNS, a provider bug) must cost
 // one company, not freeze a worker slot for the rest of a 12k-company sweep.
 const COMPANY_TIMEOUT_MS = 5 * 60_000;
+
+function companyTimeoutMs(provider, entry) {
+  return COMPANY_TIMEOUT_MS + (provider.id === workday.id ? workdayPacingAllowanceMs(entry) : 0);
+}
 
 // Run one board's unit of work. For a source that gives every tenant its own
 // hostname (workday, icims, bamboohr), the board gets a private connection
@@ -1901,8 +1905,9 @@ async function main() {
       try {
         // The whole per-company unit — fetch AND processJobs (which may issue
         // per-job detail-page requests via provider.enrichDate) — runs inside
-        // one watchdog, so enrichment latency can't blow past COMPANY_TIMEOUT_MS.
-        await boardScope(source, `${name}/${entry.name}`, COMPANY_TIMEOUT_MS, async () => {
+        // one watchdog, including an allowance for deliberate Workday pacing.
+        const timeoutMs = companyTimeoutMs(source.provider, entry);
+        await boardScope(source, `${name}/${entry.name}`, timeoutMs, async () => {
           // Most boards in a public directory hold nothing the title filter
           // wants; where the provider can list a board cheaply, find that out
           // before downloading every posting body.
@@ -2018,7 +2023,8 @@ async function main() {
       for (const entry of truncated) {
         let retrySignal;
         try {
-          await boardScope(source, `${name}/${entry.name} (retry)`, COMPANY_TIMEOUT_MS, async (signal) => {
+          const timeoutMs = companyTimeoutMs(source.provider, entry);
+          await boardScope(source, `${name}/${entry.name} (retry)`, timeoutMs, async (signal) => {
             retrySignal = signal;
             const jobs = await source.provider.fetch(entry, sourceCtx);
             recordBoardResult(deadBoards, name, boardKey(entry), 200);

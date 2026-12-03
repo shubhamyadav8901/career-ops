@@ -11,7 +11,8 @@
 // "Posted 5 Days Ago", "Posted 30+ Days Ago"); postedAt is derived from it
 // and omitted for the unbounded "30+ Days Ago" form.
 
-import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, sleep } from './_http.mjs';
+import { currentAbortSignal } from './_connection-scope.mjs';
+import { abortableSleep, BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry } from './_http.mjs';
 
 // Why one paginated pass (the unfaceted root crawl, or one facet-split slice)
 // stopped. COMPLETE covers both "ran out of pages" and "hit the offset
@@ -49,21 +50,30 @@ const DEFAULT_MAX_PAGES = 100;
 // company directory this size has no fixed upper bound.
 const MAX_PAGES_CAP = 1500;
 
+// Minimum pause between requests to a board during one fetch.
+const DEFAULT_REQUEST_DELAY_MS = 1000;
+const MAX_REQUEST_DELAY_MS = 60_000;
+
+function resolveRequestDelayMs() {
+  const configured = process.env.CAREER_OPS_WORKDAY_REQUEST_DELAY_MS?.trim();
+  if (!/^\d+$/.test(configured ?? '')) return DEFAULT_REQUEST_DELAY_MS;
+  const delayMs = Number(configured);
+  return delayMs <= MAX_REQUEST_DELAY_MS ? delayMs : DEFAULT_REQUEST_DELAY_MS;
+}
+
+async function waitBetweenRequests(ctx, delayMs) {
+  const signal = currentAbortSignal();
+  if (delayMs > 0) await abortableSleep(delayMs, ctx, signal);
+  signal?.throwIfAborted();
+}
+
 // Retry policy for transient page failures (429 rate-limit, 5xx, timeouts/aborts),
 // via providers/_http.mjs's shared fetchJsonWithRetry. Workday's CXS API is
 // fronted by a WAF that rate-limits in bursts; without retry, a single 429
 // silently truncates an entire tenant (e.g. a 3,383-posting tenant reduced to
 // 20 jobs on page 2). Non-transient errors (4xx other than 429) are not
 // retried — retrying a malformed request just wastes the budget.
-const RETRY_POLICY = { retries: 3 };
-
-// Delay between successive pages *within one tenant's own pagination loop*
-// (not between tenants — that's scan-ats-full.mjs's concurrency, a separate
-// knob). A burst of same-host requests with zero delay risks Workday's
-// WAF-level rate limiting on any tenant that paginates several pages deep
-// (large boards like rollsroyce, sec, roche). Only tenants that loop past
-// page 1 pay this; no-date-skip and early-stopped tenants never do.
-const INTER_PAGE_DELAY_MS = 250;
+const RETRIES = 3;
 
 // Offset past which some tenants' CXS backend stops paginating: it reports
 // `total` as exactly 2000 and answers offset=2000/4000 with the same postings
@@ -139,7 +149,8 @@ const CONFIRMED_DEAD_API_STATUSES = new Set([422, 401, 403]);
  * a synthetic 404 so dead-boards.mjs's existing 404 path (shared with every
  * other provider) picks it up.
  */
-async function confirmDeadViaCareersPage(ep, ctx) {
+async function confirmDeadViaCareersPage(ep, ctx, delayMs) {
+  await waitBetweenRequests(ctx, delayMs);
   try {
     const body = await ctx.fetchText(ep.jobBase, {
       redirect: 'manual',
@@ -669,6 +680,12 @@ function withFullyRemote(location, remoteType) {
 // resolved" when it isn't.
 const MAX_DETAIL_REQUESTS = 200;
 
+/** Allow for the deliberate waits before additional pages and details. */
+export function workdayPacingAllowanceMs(entry) {
+  const pageBudget = resolveMaxPages(entry) * SPLIT_PAGE_BUDGET_FACTOR;
+  return (pageBudget - 1 + MAX_DETAIL_REQUESTS) * resolveRequestDelayMs();
+}
+
 /**
  * The real places behind a multi-location placeholder, from the detail document.
  *
@@ -836,6 +853,8 @@ export default {
     const ep = resolveEndpoint(entry);
     if (!ep) throw new Error(`workday: cannot derive CXS endpoint for ${entry.name}`);
 
+    const delayMs = resolveRequestDelayMs();
+    const retryPolicy = { retries: RETRIES, minDelayMs: delayMs };
     const postOpts = {
       method: 'POST',
       redirect: 'error',
@@ -856,7 +875,7 @@ export default {
     // `ctx.maxPages: 1` so it only needs to know a board is live, not its full
     // count. Without this we'd fetch page 0, then request page 1 and trip the
     // probe's second-request sentinel; fetchJsonWithRetry treats that abort as
-    // transient and retries it RETRY_POLICY.retries times (with backoff) before giving up
+    // transient and retries it RETRIES times (with backoff) before giving up
     // — noisy in the logs and rude to the tenant. Capping here makes workday a
     // "cooperating provider" that stops after one page and reports an exact
     // first-page count. Kept separate from `maxPages` so the entry-cap warning
@@ -892,7 +911,7 @@ export default {
      */
     const runQuery = async (appliedFacets) => {
       pagesSpent++;
-      const first = await fetchJsonWithRetry(ctx, ep.api, { ...postOpts, body: makeBody(0, appliedFacets) }, RETRY_POLICY);
+      const first = await fetchJsonWithRetry(ctx, ep.api, { ...postOpts, body: makeBody(0, appliedFacets) }, retryPolicy);
       const jobs = parseWorkdayResponse(first, entry);
 
       const total = typeof first?.total === 'number' ? first.total : null;
@@ -946,17 +965,17 @@ export default {
       if (stopReason === STOP_REASON.COMPLETE) {
         for (; page < pagesToFetch; page++) {
           if (pagesSpent >= pageBudget) { budgetExhausted = true; break; }
-          await sleep(INTER_PAGE_DELAY_MS, ctx);
+          await waitBetweenRequests(ctx, delayMs);
           pagesSpent++;
           let json;
           try {
-            json = await fetchJsonWithRetry(ctx, ep.api, { ...postOpts, body: makeBody(page * PAGE_SIZE, appliedFacets) }, RETRY_POLICY);
+            json = await fetchJsonWithRetry(ctx, ep.api, { ...postOpts, body: makeBody(page * PAGE_SIZE, appliedFacets) }, retryPolicy);
           } catch (err) {
             const jobsSummary = `${jobs.length}${total !== null ? ` of ${total}` : ''} jobs`;
             // err.attempts (set by fetchJsonWithRetry) is the actual request count —
             // a non-retryable error can end the loop after just one attempt, well
-            // short of RETRY_POLICY.retries + 1.
-            const attempts = err.attempts ?? RETRY_POLICY.retries + 1;
+            // short of RETRIES + 1.
+            const attempts = err.attempts ?? RETRIES + 1;
             console.error(`⚠️  workday: ${entry.name} truncated at ${page + 1} of ${pagesToFetch} pages after ${attempts} attempts (${jobsSummary}): ${err.message}`);
             stopReason = STOP_REASON.FETCH_ERROR;
             break;
@@ -982,7 +1001,7 @@ export default {
     try {
       root = await runQuery({});
     } catch (err) {
-      if (CONFIRMED_DEAD_API_STATUSES.has(err.status) && await confirmDeadViaCareersPage(ep, ctx)) {
+      if (CONFIRMED_DEAD_API_STATUSES.has(err.status) && await confirmDeadViaCareersPage(ep, ctx, delayMs)) {
         const notFound = new Error(`workday: ${entry.name} confirmed dead (maintenance page)`);
         notFound.status = 404;
         throw notFound;
@@ -1091,7 +1110,7 @@ export default {
           if (slicesSpent >= MAX_SPLIT_SLICES) { splitIncomplete = true; splitStructural = true; break; }
           if (pagesSpent >= pageBudget) { splitIncomplete = true; splitStructural = true; break; }
           slicesSpent++;
-          await sleep(INTER_PAGE_DELAY_MS, ctx);
+          await waitBetweenRequests(ctx, delayMs);
           const nextApplied = { ...applied, [facet.facetParameter]: [value.id] };
           // runQuery()'s page-0 fetch is unguarded — fine for the one page-0 of
           // an ordinary board, but here it runs once per slice against a tenant
@@ -1104,7 +1123,7 @@ export default {
           try {
             sliceResult = await runQuery(nextApplied);
           } catch (err) {
-            const attempts = err.attempts ?? RETRY_POLICY.retries + 1;
+            const attempts = err.attempts ?? RETRIES + 1;
             console.error(`⚠️  workday: ${entry.name} slice ${facet.facetParameter}=${value.id} failed on its first page after ${attempts} attempts: ${err.message}`);
             splitIncomplete = true;
             continue;
@@ -1171,7 +1190,7 @@ export default {
       // — every attempt, retries included — and `attempted` is how far down
       // `pending` the loop reached, which is what "left unresolved" reports.
       // Counting only postings made the cap a per-posting count wearing a
-      // request cap's name: with RETRY_POLICY at 3 retries, a tenant answering
+      // request cap's name: with 3 retries, a tenant answering
       // 503 turned a promised 200 GETs into 800 (measured, not reasoned) —
       // and a failing tenant is exactly where restraint matters most.
       let requests = 0;
@@ -1190,13 +1209,13 @@ export default {
         attempted++;
         // Same politeness as the pagination loop: one tenant, one request at a
         // time, spaced. A burst of same-host GETs is what its WAF watches for.
-        if (attempted > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+        await waitBetweenRequests(ctx, delayMs);
         // The last postings under the cap get fewer retries rather than the cap
         // getting more requests: `remaining` is at least 1 (the loop broke
         // otherwise), so this posting spends at most what is left and the
         // documented ceiling holds for every tenant, not just healthy ones.
         const remaining = MAX_DETAIL_REQUESTS - requests;
-        const policy = { ...RETRY_POLICY, retries: Math.min(RETRY_POLICY.retries, remaining - 1) };
+        const policy = { ...retryPolicy, retries: Math.min(RETRIES, remaining - 1) };
         // Fetched once and parsed twice: the location and the date both live in
         // this one document, and a second GET for the date would double the
         // cost of the enrichment for a field that is already in hand.

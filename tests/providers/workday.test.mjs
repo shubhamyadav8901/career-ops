@@ -1,7 +1,9 @@
 // tests/providers/workday.test.mjs — moved verbatim from test-all.mjs (#1440).
 import { pass, fail, warn, run, ROOT, captureConsoleErrors } from '../helpers.mjs';
 import { join } from 'path';
+import assert from 'node:assert/strict';
 import { pathToFileURL } from 'url';
+import { withAbortScope } from '../../providers/_connection-scope.mjs';
 
 console.log('\nProvider — workday');
 
@@ -13,7 +15,7 @@ const TRANSIENT = 'transient';
 try {
   const workdayModule = await import(pathToFileURL(join(ROOT, 'providers/workday.mjs')).href);
   const workday = workdayModule.default;
-  const { parseWorkdayResponse, workdayDedupKey } = workdayModule;
+  const { parseWorkdayResponse, workdayDedupKey, workdayPacingAllowanceMs } = workdayModule;
 
   // dedupKey (#3439) — one requisition served under several sites of the same
   // tenant must collapse to one key; different tenants/instances must not.
@@ -805,18 +807,74 @@ try {
   const retryEntry = { name: 'RetryCo', careers_url: 'https://retryco.wd5.myworkdayjobs.com/careers' };
   const retryJobs = await workday.fetch(retryEntry, mkWorkdayCtx(async () => {
     retryAttempts++;
-    if (retryAttempts === 1) { const err = new Error('HTTP 429'); err.status = 429; err.retryAfter = '1'; throw err; }
+    if (retryAttempts <= 2) {
+      const err = new Error('HTTP 429');
+      err.status = 429;
+      err.retryAfter = retryAttempts === 1 ? '0' : '2';
+      throw err;
+    }
     return { total: 1, jobPostings: [{ title: 'Recovered Job', externalPath: '/job/board/recovered' }] };
   }, { sleep: async (ms) => { retrySleepCalls.push(ms); } }));
-  if (retryAttempts === 2 && retryJobs.length === 1 && retryJobs[0].title === 'Recovered Job') {
+  if (retryAttempts === 3 && retryJobs.length === 1 && retryJobs[0].title === 'Recovered Job') {
     pass('workday.fetch() retries a 429 and recovers transparently');
   } else {
     fail(`workday 429 retry: attempts=${retryAttempts}, jobs=${JSON.stringify(retryJobs)}`);
   }
-  if (retrySleepCalls[0] === 1000) {
-    pass('workday.fetch() honors Retry-After header for backoff delay');
+  if (retrySleepCalls.length === 2 && retrySleepCalls[0] === 1000 && retrySleepCalls[1] === 2000) {
+    pass('workday.fetch() waits at least a second and honors longer Retry-After values');
   } else {
-    fail(`workday retry-after: expected first backoff delay 1000ms, got ${JSON.stringify(retrySleepCalls)}`);
+    fail(`workday retry-after: expected delays of 1000ms and 2000ms, got ${JSON.stringify(retrySleepCalls)}`);
+  }
+
+  {
+    const setting = 'CAREER_OPS_WORKDAY_REQUEST_DELAY_MS';
+    const original = process.env[setting];
+    const waits = [];
+    let attempts = 0;
+    try {
+      process.env[setting] = '1500';
+      const jobs = await workday.fetch(retryEntry, mkWorkdayCtx(async () => {
+        attempts++;
+        if (attempts <= 2) {
+          const err = new Error('HTTP 429');
+          err.status = 429;
+          err.retryAfter = attempts === 1 ? '0' : '2';
+          throw err;
+        }
+        const firstPage = attempts === 3;
+        return {
+          total: 21,
+          jobPostings: Array.from({ length: firstPage ? 20 : 1 }, (_, index) => {
+            const id = firstPage ? index : 20;
+            return { title: `Engineer ${id}`, externalPath: `/job/board/engineer-${id}` };
+          }),
+        };
+      }, { sleep: async (ms) => { waits.push(ms); } }));
+      assert.equal(jobs.length, 21);
+      assert.deepEqual(waits, [1500, 2000, 1500]);
+      assert.equal(workdayPacingAllowanceMs({ max_pages: 1 }), 306_000);
+      pass('workday.fetch() uses configured pacing for retries and pagination');
+    } finally {
+      if (original === undefined) delete process.env[setting];
+      else process.env[setting] = original;
+    }
+  }
+
+  {
+    const controller = new AbortController();
+    let requests = 0;
+    const ctx = mkWorkdayCtx(async () => {
+      requests++;
+      return {
+        total: 21,
+        jobPostings: Array.from({ length: 20 }, (_, i) => ({
+          title: `Engineer ${i}`, externalPath: `/job/board/engineer-${i}`,
+        })),
+      };
+    }, { sleep: async () => { controller.abort(); } });
+    await assert.rejects(withAbortScope(controller.signal, () => workday.fetch(retryEntry, ctx)), { name: 'AbortError' });
+    assert.equal(requests, 1);
+    pass('workday.fetch() cancels during a pagination pause before sending the next request');
   }
 
   // fetch() retry — a hostile or misconfigured Retry-After (e.g. 86400s = a
