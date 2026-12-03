@@ -1,5 +1,5 @@
-import { readApplications, readInbox, requestReportReader, doctorState } from "@/lib/career-ops";
-import { pickAwaitingDecision } from "@/lib/home/awaiting.mjs";
+import { readApplications, readInbox, requestReportReader, doctorState, withCloseDates, readAwaitingAges } from "@/lib/career-ops";
+import { pickAwaitingDecision, pickApplyNext, includeApplyTarget, localDay } from "@/lib/home/awaiting.mjs";
 import { cardReason } from "@/lib/machine-summary.mjs";
 import type { CardReason } from "@/lib/machine-summary.mjs";
 import { todaySnapshot } from "@/lib/home/today-snapshot.mjs";
@@ -17,7 +17,9 @@ import { readApplicationAttention } from "@/lib/application-attention";
 export const dynamic = "force-dynamic"; // always read fresh local files at request time (never at build — CI has no user data)
 
 export default async function Home() {
-  const snapshot = { applications: readApplications(), inbox: readInbox() };
+  // Pipeline already joins scan-history closes_at. Today has to as well, or
+  // Apply next can name a posting that closed.
+  const snapshot = { applications: await withCloseDates(readApplications()), inbox: readInbox() };
   const { phase, onboardingNeeded } = doctorState(snapshot);
   // First run (truly empty install): the CV-upload takeover IS the home — value
   // before commitment. The full dashboard returns once they have a CV or any data.
@@ -28,28 +30,54 @@ export default async function Home() {
   const legitimacy: Record<string, string> = {};
   const postingUrls: Record<string, string> = {};
   const readReport = requestReportReader();
-  const awaiting = pickAwaitingDecision(applications, scoreNum);
-  for (const app of awaiting) {
-    const content = readReport(app)?.content ?? "";
-    const reason = cardReason(content);
-    if (reason) reasons[app.n] = reason;
+  const loaded = new Map<string, { reason: CardReason | null; legitimacy: string; reportUrl: string; reportFile: string | null }>();
+  const readApp = (app: (typeof applications)[number]) => {
+    const hit = loaded.get(app.n);
+    if (hit) return hit;
+    const report = readReport(app);
+    const content = report?.content ?? "";
     const parsed = parseReport(content);
-    if (parsed.legitimacy) legitimacy[app.n] = parsed.legitimacy;
-    const reportUrl = parsed.fields.find((field) => field.label === "URL")?.value ?? "";
-    postingUrls[app.n] = applyPostingUrl(reportUrl, app.url, app.applyLink);
+    const entry = {
+      reason: cardReason(content),
+      legitimacy: parsed.legitimacy ?? "",
+      reportUrl: parsed.fields.find((field) => field.label === "URL")?.value ?? "",
+      reportFile: report?.file ?? null,
+    };
+    loaded.set(app.n, entry);
+    return entry;
+  };
+  // One calendar day for the server and the browser. A second local day, after
+  // midnight or in another time zone, can drop the target and then miss the
+  // next open Apply, because only these rows carry a decision.
+  const applyDay = localDay();
+  const ages = await readAwaitingAges(applications, applyDay, (app) => applyPostingUrl(readApp(app).reportUrl, app.url, app.applyLink));
+  const shown = pickAwaitingDecision(applications, scoreNum, 6, (app) => ages[app.n]?.open.state === "closed");
+  const applyTarget = pickApplyNext(
+    applications,
+    scoreNum,
+    (app) => (ages[app.n]?.open.state === "closed" ? "" : readApp(app).reason?.decision ?? ""),
+    (app) => readApp(app).legitimacy,
+    applyDay,
+  );
+  const awaiting = includeApplyTarget(shown, applyTarget);
+  for (const app of awaiting) {
+    const entry = readApp(app);
+    if (entry.reason) reasons[app.n] = entry.reason;
+    if (entry.legitimacy) legitimacy[app.n] = entry.legitimacy;
+    postingUrls[app.n] = applyPostingUrl(entry.reportUrl, app.url, app.applyLink);
   }
   const [disks, attention] = await Promise.all([
     readCvDiskForRows(awaiting.map((app) => ({
       n: app.n,
       company: app.company,
       trackerMarked: (app.pdf ?? "").includes("✅"),
-      reportNumber: reportNumberFor(app.n, app, null),
+      reportNumber: reportNumberFor(app.n, app, readApp(app).reportFile),
     }))),
     readApplicationAttention(),
   ]);
   const applyFacts: Record<string, { pdfOnDisk: boolean; postingUrl: string }> = {};
   for (const app of awaiting) {
-    applyFacts[app.n] = { pdfOnDisk: disks[app.n]?.exists ?? false, postingUrl: postingUrls[app.n] ?? "" };
+    applyFacts[app.n] = { pdfOnDisk: disks[app.n]?.applyPdfReady ?? false, postingUrl: postingUrls[app.n] ?? "" };
   }
   // Established / in-between: the dual-loop retention dashboard. Show the setup
   // banner whenever ANY prereq is missing (mirrors the core doctor.mjs), so a
@@ -66,6 +94,8 @@ export default async function Home() {
       inBetween={phase === "in-between"}
       applyFacts={applyFacts}
       attention={attention}
+      ages={ages}
+      applyDay={applyDay}
     />
   );
   const lead = homeLead(snapshot.applications.length > 0 || snapshot.inbox.length > 0);
